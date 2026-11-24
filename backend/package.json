@@ -1,0 +1,74 @@
+{
+  "name": "@brajmart/shipping-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "npm run db:generate && tsx watch src/server.ts",
+    "start": "node dist/server.js",
+    "build": "npm run db:generate && tsc -p tsconfig.build.json",
+    "typecheck": "npm run db:generate && tsc --noEmit",
+    "lint": "eslint .",
+    "test": "tsx --test tests/*.test.ts",
+    "test:db": "tsx --test tests/database.integration.ts",
+    "test:auth": "tsx --test tests/auth.integration.ts",
+    "test:tenancy": "tsx --test tests/tenancy.integration.ts",
+    "test:onboarding": "tsx --test tests/onboarding.integration.ts",
+    "test:billing": "tsx --test tests/billing.integration.ts",
+    "test:orders": "tsx --test tests/orders.integration.ts",
+    "test:shipments": "tsx --test tests/shipments.integration.ts",
+    "test:tracking": "tsx --test tests/tracking.integration.ts",
+    "test:labels": "tsx --test tests/labels.integration.ts",
+    "jobs:process": "node dist/scripts/process-billing.js",
+    "billing:process": "node dist/scripts/process-billing.js",
+    "platform:role": "node dist/scripts/platform-role.js",
+    "db:generate": "prisma generate",
+    "db:validate": "prisma validate",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:migrate:status": "prisma migrate status"
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-devanagari": "^5.3.0",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "@prisma/adapter-mariadb": "^7.0.0",
+    "@prisma/client": "^7.0.0",
+    "argon2": "^0.45.2",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "exceljs": "^4.4.0",
+    "express": "^5.1.0",
+    "fflate": "^0.8.3",
+    "google-auth-library": "^11.3.4",
+    "helmet": "^8.1.0",
+    "pdf-lib": "^1.17.1",
+    "pino": "^10.0.0",
+    "qrcode": "^1.5.4",
+    "regenerator-runtime": "^0.14.1",
+    "saxes": "^6.0.0",
+    "yauzl": "^3.4.0",
+    "zod": "^4.1.0"
+  },
+  "overrides": {
+    "@prisma/config": { "effect": "3.22.1" },
+    "exceljs": {
+      "uuid": "11.1.1"
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/yauzl": "^3.4.0",
+    "eslint": "^9.39.0",
+    "prisma": "^7.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0"
+  }
+}

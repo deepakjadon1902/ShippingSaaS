@@ -1,0 +1,76 @@
+import "dotenv/config";
+import { createApp } from "./app.js";
+import { parseAuthEnv } from "./config/auth-env.js";
+import { ConfigurationError, parseEnv } from "./config/env.js";
+import { createLogger } from "./config/logger.js";
+import { checkSchemaBaseline, createDatabase } from "./database/client.js";
+import { createAuthRouter } from "./modules/auth/router.js";
+import { resolveSession } from "./modules/auth/session-middleware.js";
+import { Sessions } from "./modules/auth/sessions.js";
+import { createRazorpay, parseRazorpayEnv } from "./modules/billing/razorpay.js";
+import { createWebhookRouter } from "./modules/billing/webhooks.js";
+import { ordersEnv } from "./modules/orders/workbook-safety.js";
+import { courierRuntime } from "./modules/shipments/credentials.js";
+import { verifiedAdapters } from "./modules/shipments/providers.js";
+import { createPlatformRouter } from "./modules/tenancy/platform.js";
+import { createTenantRouter } from "./modules/tenancy/router.js";
+import { TenantScope } from "./modules/tenancy/scope.js";
+import { createTrackingWebhooks } from "./modules/tracking/webhooks.js";
+import { labelVault } from "./modules/labels/storage.js";
+
+try {
+  const config = parseEnv(process.env);
+  const authConfig = parseAuthEnv(process.env, config);
+  const logger = createLogger(config);
+  const gateway = createRazorpay(parseRazorpayEnv(process.env, config.environment));
+  const importLimits = ordersEnv(process.env);
+  const courier = courierRuntime(verifiedAdapters, config.environment, process.env);
+  const labelStorage = labelVault(process.env);
+  const database = config.database ? createDatabase(config.database) : undefined;
+  const auth = database ? createAuthRouter({ database, config: authConfig, logger }) : undefined;
+  const scope = database ? new TenantScope(database, new Sessions(database, authConfig)) : undefined;
+  const session = scope ? resolveSession(scope.sessions, config.secureCookies) : undefined;
+  const server = createApp(config, { logger, auth, checkReadiness: checkSchemaBaseline(database),
+    tenants: scope && session ? createTenantRouter(scope, session, gateway, importLimits, courier, labelStorage) : undefined,
+    platform: scope && session ? createPlatformRouter(scope, session, courier, labelStorage) : undefined,
+    webhooks: database ? createWebhookRouter(database, gateway) : undefined,
+    trackingWebhooks: database ? createTrackingWebhooks(database, courier) : undefined,
+    trustedProxies: authConfig.trustedProxies })
+    .listen(config.port, config.host, () => {
+      logger.info({ port: config.port }, "Shipping API listening");
+    });
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 10_000;
+
+  let shuttingDown = false;
+  function shutdown(exitCode: number) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    process.exitCode = exitCode;
+    const deadline = setTimeout(() => {
+      logger.error("Graceful shutdown deadline exceeded");
+      process.exit(1);
+    }, 8_000);
+    deadline.unref();
+
+    server.close(() => {
+      void Promise.resolve(database?.$disconnect()).catch(() => {
+        process.exitCode = 1;
+        logger.error("Database pool shutdown failed");
+      }).finally(() => {
+        clearTimeout(deadline);
+        logger.info("Shipping API stopped");
+      });
+    });
+  }
+
+  process.once("SIGINT", () => shutdown(0));
+  process.once("SIGTERM", () => shutdown(0));
+  server.on("error", () => {
+    logger.error("HTTP listener could not start or continue");
+    shutdown(1);
+  });
+} catch (error) {
+  console.error(error instanceof ConfigurationError ? error.message : "API startup failed.");
+  process.exitCode = 1;
+}

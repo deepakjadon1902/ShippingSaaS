@@ -1,0 +1,53 @@
+import { z } from "zod";
+import { sessionMutation } from "./auth-api";
+import { api } from "./browser-api";
+
+export const roles = z.enum(["OWNER", "MANAGER", "OPERATOR", "VIEWER"]);
+const tenant = z.object({ id: z.uuid(), name: z.string(), status: z.enum(["PENDING", "ACTIVE", "SUSPENDED", "ARCHIVED"]) });
+const profile = tenant.extend({
+  contactEmail: z.string().nullable(), contactPhone: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
+});
+const context = z.object({ tenant: profile, role: roles, permissions: z.array(z.string()), assignableRoles: z.array(roles) });
+const entry = z.object({ tenant, role: roles });
+const member = z.object({
+  userId: z.uuid(), role: roles, status: z.enum(["ACTIVE", "SUSPENDED", "REMOVED"]),
+  user: z.object({ name: z.string(), email: z.string() }),
+});
+const invitation = z.object({
+  id: z.uuid(), email: z.string(), role: roles, expiresAt: z.string(),
+  status: z.enum(["PENDING", "EXPIRED", "REVOKED", "ACCEPTED"]),
+});
+const invited = z.object({ invitation, token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+
+export type TenantContext = z.infer<typeof context>;
+export type TenantRole = z.infer<typeof roles>;
+export type TeamMember = z.infer<typeof member>;
+export type BusinessInput = { name: string; contactEmail?: string | null; contactPhone?: string | null };
+const businessPath = (id: string) => `/tenants/${encodeURIComponent(id)}`;
+const memberPath = (id: string, userId: string) => `${businessPath(id)}/members/${encodeURIComponent(userId)}`;
+
+function listing<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, cursor?: string) {
+  return api.request(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path,
+    z.object({ items: z.array(schema), nextCursor: z.string().nullable() }), { signal });
+}
+
+export const tenantApi = {
+  list: (signal: AbortSignal, cursor?: string) => listing("/tenants", entry, signal, cursor),
+  active: (signal: AbortSignal) => api.request("/tenants/active", context.nullable(), { signal }),
+  read: (id: string, signal: AbortSignal) => api.request(businessPath(id), context, { signal }),
+  create: (data: BusinessInput) => sessionMutation("/tenants", profile, "POST", data),
+  select: (tenantId: string) => sessionMutation("/tenants/select", context, "POST", { tenantId }),
+  update: (id: string, data: BusinessInput) => sessionMutation(businessPath(id), profile, "PATCH", data),
+  archive: (id: string) => sessionMutation(businessPath(id), z.void(), "DELETE"),
+  members: (id: string, signal: AbortSignal, cursor?: string) => listing(`${businessPath(id)}/members`, member, signal, cursor),
+  changeMember: (id: string, userId: string, data: { role?: TenantRole; status?: "ACTIVE" | "SUSPENDED" }) =>
+    sessionMutation(memberPath(id, userId), member, "PATCH", data),
+  removeMember: (id: string, userId: string) => sessionMutation(memberPath(id, userId), z.void(), "DELETE"),
+  invitations: (id: string, signal: AbortSignal, cursor?: string) =>
+    listing(`${businessPath(id)}/invitations`, invitation, signal, cursor),
+  invite: (id: string, data: { email: string; role: TenantRole }) =>
+    sessionMutation(`${businessPath(id)}/invitations`, invited, "POST", data),
+  revokeInvitation: (id: string, invitationId: string) =>
+    sessionMutation(`${businessPath(id)}/invitations/${encodeURIComponent(invitationId)}`, z.void(), "DELETE"),
+  accept: (token: string) => sessionMutation("/tenants/invitations/accept", tenant, "POST", { token }),
+};

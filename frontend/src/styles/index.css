@@ -1,0 +1,12 @@
+@import "tailwindcss";
+@import "./shipping.css";
+
+@layer base {
+  body {
+    min-width: 320px;
+    color-scheme: dark;
+    background: #111c26;
+    color: var(--color-slate-50);
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+}

@@ -1,0 +1,82 @@
+import { useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
+import { authApi, type ResetFields } from "@/services/auth-api";
+import { AuthField, AuthLayout, Notice, Submit, textLink, useAuthForm, useEmailToken } from "./forms";
+
+function EmailRequestForm({ purpose }: { purpose: "verification" | "reset" }) {
+  const form = useAuthForm({ email: "" });
+  const [submitted, setSubmitted] = useState(false);
+  return <form className="space-y-4" onSubmit={form.submit(async ({ email }) => {
+    setSubmitted(false);
+    if (purpose === "verification") await authApi.resendVerification(email);
+    else await authApi.forgotPassword(email);
+    setSubmitted(true);
+  })}>
+    {submitted && <Notice>If this address is eligible, check your inbox for a link.</Notice>}
+    {form.error && <Notice error>{form.error}</Notice>}
+    <AuthField label="Email address" type="email" autoComplete="email" maxLength={254} required
+      error={form.formState.errors.email?.message} field={form.register("email")} />
+    <Submit busy={form.formState.isSubmitting}>
+      {purpose === "verification" ? "Request a verification link" : "Request a reset link"}
+    </Submit>
+  </form>;
+}
+
+export function VerifyEmail() {
+  const token = useEmailToken();
+  const location = useLocation();
+  const form = useAuthForm<Record<string, never>>({});
+  const [verified, setVerified] = useState(false);
+  const delivery = location.state?.emailDelivery;
+  return <AuthLayout title="Verify your email" help="Verify this address to confirm ownership of your account."
+    footer={<Link className={textLink} to="/login">Go to sign in</Link>}>
+    <div className="space-y-5">
+      {delivery === "accepted" && !verified && <Notice>Check your inbox for a verification link.</Notice>}
+      {delivery === "unavailable" && !verified && <Notice error>
+        Your account was created. Email delivery is unavailable. You can request another link here.
+      </Notice>}
+      {verified ? <Notice>Your email is verified. You can now sign in.</Notice> : <>
+        {token && <form className="space-y-4" onSubmit={form.submit(async () => {
+          await authApi.verifyEmail(token);
+          setVerified(true);
+        })}>
+          {form.error && <Notice error>{form.error}</Notice>}
+          <Submit busy={form.formState.isSubmitting}>Verify email address</Submit>
+        </form>}
+        {(!token || form.error) && <EmailRequestForm purpose="verification" />}
+      </>}
+    </div>
+  </AuthLayout>;
+}
+
+export function ForgotPassword() {
+  return <AuthLayout title="Forgot password?" help="Enter your account email to request a password reset link."
+    footer={<Link className={textLink} to="/login">Back to sign in</Link>}>
+    <EmailRequestForm purpose="reset" />
+  </AuthLayout>;
+}
+
+export function ResetPassword() {
+  const token = useEmailToken();
+  const navigate = useNavigate();
+  const form = useAuthForm<ResetFields>({ password: "", passwordConfirmation: "" });
+  return <AuthLayout title="Create a new password" help="Choose a password of at least 12 characters."
+    footer={<Link className={textLink} to="/forgot-password">Request a new reset link</Link>}>
+    {!token ? <Notice error>Open the link in your password reset email to continue.</Notice>
+      : <form className="space-y-4" onSubmit={form.submit(async (fields) => {
+        if (fields.password !== fields.passwordConfirmation) {
+          form.setError("passwordConfirmation", { message: "Passwords must match." }, { shouldFocus: true });
+          return;
+        }
+        await authApi.resetPassword(token, fields);
+        void navigate("/login", { state: { passwordReset: true }, replace: true });
+      })}>
+        {form.error && <Notice error>{form.error}</Notice>}
+        <AuthField label="New password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required
+          error={form.formState.errors.password?.message} field={form.register("password")} />
+        <AuthField label="Confirm new password" type="password" autoComplete="new-password" maxLength={128} required
+          error={form.formState.errors.passwordConfirmation?.message} field={form.register("passwordConfirmation")} />
+        <Submit busy={form.formState.isSubmitting}>Update password</Submit>
+      </form>}
+  </AuthLayout>;
+}
