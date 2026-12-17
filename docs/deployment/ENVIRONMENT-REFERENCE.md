@@ -34,7 +34,7 @@ Status date: 2026-12-07. This is a safe reference only; it contains no credentia
 
 | Name | Component | Required | Safe use | Secret | Validation |
 | --- | --- | --- | --- | --- | --- |
-| `VITE_API_BASE_URL` | Vite build | Required for hosted builds | Public API origin only, e.g. `https://api.shipping.brajmart.com` | No | Hosted build rejects loopback, path, query, credentials and non-HTTPS origins |
+| `VITE_API_BASE_URL` | Vite build | Required for hosted builds | Public API origin only, e.g. `https://shippingsaas.onrender.com` | No | Hosted build rejects loopback, path, query, credentials and non-HTTPS origins |
 | `DEV_API_TARGET` | Vite dev proxy | Optional | `http://127.0.0.1:5000` | Local HTTP API origin | No | Exact HTTP(S) origin |
 | `DEV_PORT` | Vite dev server | Optional | `8080` | Local TCP port | No | Integer 1-65535 |
 | `TEST_DATABASE_URL` | Browser/integration tests | Test-only | Isolated synthetic MariaDB schema | Yes | Never use production |
