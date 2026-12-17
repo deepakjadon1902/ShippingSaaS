@@ -1,9 +1,12 @@
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import express from "express";
 import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
+import { parseAuthEnv } from "../src/config/auth-env.js";
+import { parseRazorpayEnv } from "../src/modules/billing/razorpay.js";
 import { createLogger } from "../src/config/logger.js";
 import { requireSessionCsrf, sessionCookieSettings } from "../src/middleware/auth-boundary.js";
 import { errorHandler } from "../src/middleware/errors.js";
@@ -24,17 +27,60 @@ test("validates hosted environment configuration and parses an encoded database 
   assert.equal(hosted.secureCookies, true);
   assert.equal(hosted.port, 8081);
   assert.equal(parseEnv({ APP_ENV: "staging", DATABASE_URL: databaseUrl, ALLOWED_ORIGINS: frontendOrigin }).port, 3000);
-  assert.equal(parseEnv({}).port, 4000);
+  const local = parseEnv({});
+  assert.equal(local.port, 5000);
+  assert.deepEqual([...local.allowedOrigins], ["http://localhost:8080", "http://127.0.0.1:8080"]);
+  assert.equal(parseAuthEnv({}, local).frontendOrigin, "http://127.0.0.1:8080");
   assert.throws(() => parseEnv({ NODE_ENV: "production" }), /require ALLOWED_ORIGINS and DATABASE_URL/);
   assert.throws(() => parseEnv({ PORT: "0" }), /Invalid environment variables: PORT/);
   assert.throws(() => parseEnv({ ALLOWED_ORIGINS: "*" }), /exact HTTP origins/);
   assert.throws(() => parseEnv({ NODE_ENV: "production", APP_ENV: "test" }), /requires APP_ENV/);
   assert.throws(() => parseEnv({ APP_ENV: "staging", DATABASE_URL: databaseUrl, ALLOWED_ORIGINS: "http://example.test" }),
     /HTTPS when hosted/);
+  assert.throws(() => parseEnv({ APP_ENV: "production", DATABASE_URL: databaseUrl, ALLOWED_ORIGINS: "https://127.0.0.2" }),
+    /cannot be loopback/);
   assert.throws(
     () => parseEnv({ DATABASE_URL: "mysql://app:synthetic-secret@127.0.0.1:3307/" }),
     (error: Error) => /DATABASE_URL/.test(error.message) && !error.message.includes("synthetic-secret"),
   );
+});
+
+test("hosted auth rejects absent or invalid secrets and live payment activation is explicit", () => {
+  const production = parseEnv({ APP_ENV: "production", DATABASE_URL: "mysql://app:placeholder@127.0.0.1:3307/shipping",
+    ALLOWED_ORIGINS: frontendOrigin });
+  assert.throws(() => parseAuthEnv({}, production), /requires AUTH_SECRET/);
+  assert.throws(() => parseAuthEnv({ AUTH_SECRET: "synthetic-invalid" }, production), /AUTH_SECRET/);
+  assert.equal(parseAuthEnv({ AUTH_SECRET: randomBytes(32).toString("hex") }, production).secureCookies, true);
+  const live = { RAZORPAY_MODE: "live", RAZORPAY_KEY_ID: "rzp_live_fixture", RAZORPAY_KEY_SECRET: "synthetic-payment-test",
+    RAZORPAY_WEBHOOK_SECRET: "synthetic-webhook-test", RAZORPAY_ACCOUNT_ID: "acc_fixture" };
+  assert.equal(parseRazorpayEnv(live, "production"), undefined);
+  assert.throws(() => parseRazorpayEnv(live, "staging"), /incompatible/);
+  assert.throws(() => parseRazorpayEnv({ RAZORPAY_LIVE_ENABLED: "true" }, "production"), /explicitly configured/);
+  assert.throws(() => parseRazorpayEnv({ ...live, RAZORPAY_LIVE_ENABLED: "true" }, "staging"), /explicitly configured/);
+});
+
+test("readiness distinguishes schema and workers without exposing diagnostics", async (t) => {
+  let ready = false;
+  const server = createApp(config, { logger: createLogger(config),
+    checkReadiness: async () => ready ? "ready" : "schema",
+    checkWorker: async (queue) => queue === "GENERAL",
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/api/v1/health`;
+  assert.equal((await fetch(base + "/live")).status, 200);
+  const schema = await fetch(base + "/ready");
+  assert.equal(schema.status, 503);
+  assert.equal((await schema.json()).error.code, "SCHEMA_NOT_READY");
+  ready = true;
+  assert.equal((await fetch(base + "/ready")).status, 200);
+  assert.equal((await fetch(base + "/worker")).status, 200);
+  const tracking = await fetch(base + "/worker?queue=tracking");
+  assert.equal(tracking.status, 503);
+  assert.equal((await tracking.json()).error.code, "WORKER_UNAVAILABLE");
+  assert.equal((await fetch(base + "/worker?queue=other")).status, 422);
 });
 
 test("prepares a host-only production session cookie and a local HTTP policy", () => {

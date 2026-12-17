@@ -2,8 +2,9 @@ import { Prisma, type BillingJob, type PrismaClient } from "../../generated/pris
 import type { CourierEnvironment } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import { finishJob, maxJobAttempts } from "../billing/jobs.js";
-import { type CourierRuntime, unlock } from "../shipments/credentials.js";
-import { callProvider, TrackingFault, type TrackingFaultCode } from "../shipments/providers.js";
+import { type CourierRuntime, unlock, verifyCapability } from "../shipments/credentials.js";
+import { TrackingFault, type TrackingFaultCode } from "../shipments/providers.js";
+import { courierCall } from "../shipments/telemetry.js";
 import { missing } from "../tenancy/permissions.js";
 import { lockTenant, tenantPaidAccess } from "../tenancy/scope.js";
 import { ensureSync, prepareEvents, reconcile, storedBatch, terminal, trackBinding } from "./events.js";
@@ -17,7 +18,7 @@ export const pollKey = (shipmentId: string) => `tracking-poll:${shipmentId}`;
 export const retryableTrackingError = (code: string | null) => code !== null && ["RATE_LIMITED", "TRANSIENT", "INVALID_RESPONSE"].includes(code);
 
 export const shipmentTracking = {
-  id: true, tenantId: true, providerId: true, environment: true, state: true, awb: true, providerRef: true, bookedAt: true,
+  id: true, tenantId: true, providerId: true, environment: true, state: true, awb: true, providerRef: true, bookedAt: true, cancelledAt: true,
   provider: { select: { code: true, name: true, enabled: true, capabilities: { where: { kind: { in: ["TRACKING", "WEBHOOKS"] } } } } },
   operations: { where: { kind: "BOOKING", state: "CONFIRMED" },
     select: { credential: { include: { assignment: { select: { active: true } } } } }, orderBy: { createdAt: "asc" }, take: 1 },
@@ -25,17 +26,11 @@ export const shipmentTracking = {
 } satisfies Prisma.ShipmentSelect;
 export type TrackableShipment = Prisma.ShipmentGetPayload<{ select: typeof shipmentTracking }>;
 
-export function verified(rows: TrackableShipment["provider"]["capabilities"], kind: "TRACKING" | "WEBHOOKS") {
-  return rows.some((row) => row.kind === kind && row.enabled && row.reference.trim() && row.verifiedAt <= new Date());
-}
-
 export function trackingAvailability(runtime: CourierRuntime, row: TrackableShipment) {
-  const adapter = runtime.registry.get(row.provider.code, runtime.environment);
-  const polling = !!(adapter?.tracking && adapter.normalizeTrackingStatus && verified(row.provider.capabilities, "TRACKING"));
-  const webhooks = !!(adapter?.verifyWebhook && adapter.parseTrackingWebhook && adapter.normalizeTrackingStatus &&
-    verified(row.provider.capabilities, "WEBHOOKS"));
+  const polling = !!verifyCapability(runtime, row.provider.code, row.provider.capabilities, "TRACKING");
+  const webhooks = !!verifyCapability(runtime, row.provider.code, row.provider.capabilities, "WEBHOOKS");
   if (row.state !== "BOOKED") return { reason: "UNAVAILABLE" as const, polling: false, webhooks: false };
-  if (!adapter || (!polling && !webhooks)) return { reason: "UNVERIFIED" as const, polling: false, webhooks: false };
+  if (!polling && !webhooks) return { reason: "UNVERIFIED" as const, polling: false, webhooks: false };
   const credential = row.operations[0]?.credential;
   if (!row.provider.enabled || row.state !== "BOOKED" || row.tenant.status !== "ACTIVE" || row.environment !== runtime.environment ||
     !runtime.vault || !credential?.activeSlot || !credential.assignment.active || credential.environment !== runtime.environment) {
@@ -179,10 +174,12 @@ export async function runTrackingJob(db: PrismaClient, runtime: CourierRuntime, 
         leaseUntil: { gt: new Date(Date.now() + runtime.timeoutMs) } }, select: { id: true } });
       if (!activeLease) return { ok: true as const };
       if (!await reservePoll(db, row.providerId, row.environment, limit, new Date())) throw new TrackingFault("RATE_LIMITED", 60);
-      const data = await callProvider((signal) => adapter.tracking!({ awb: row.awb, providerRef: row.providerRef }, {
-        secrets, signal, environment: row.environment, requestId: job.id, reference: row.providerRef,
-      }), runtime.timeoutMs);
-      try { events = prepareEvents(data, adapter, secrets); } catch { throw new TrackingFault("INVALID_RESPONSE"); }
+      events = await courierCall(runtime, adapter, "TRACKING", job.id, async (signal) => {
+        const data = await adapter.tracking!({ awb: row.awb, providerRef: row.providerRef }, {
+          secrets, signal, environment: row.environment, requestId: job.id, reference: row.providerRef,
+        });
+        try { return prepareEvents(data, adapter, secrets); } catch { throw new TrackingFault("INVALID_RESPONSE"); }
+      });
     }
   } catch (caught) {
     error = caught;

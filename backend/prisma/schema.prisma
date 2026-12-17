@@ -16,6 +16,18 @@ model SchemaBaseline {
   @@map("schema_baselines")
 }
 
+enum WorkerQueue {
+  GENERAL
+  TRACKING
+}
+
+model WorkerHeartbeat {
+  queue       WorkerQueue @id
+  completedAt DateTime    @map("completed_at") @db.DateTime(3)
+
+  @@map("worker_heartbeats")
+}
+
 model User {
   id              String    @id @default(uuid()) @db.Char(36)
   email           String    @unique @db.VarChar(254)
@@ -42,6 +54,20 @@ model User {
   orderImports          OrderImport[]
   shippingLabels        ShippingLabel[]
   labelBatches          LabelBatch[]
+  remittanceVerifications CourierRemittance[] @relation("RemittanceVerifier")
+  courierRemittanceCreators CourierRemittance[]
+  settlementUploaders   SettlementImport[] @relation("SettlementUploader")
+  settlementConfirmers  SettlementImport[] @relation("SettlementConfirmer")
+  financialExceptionCreators FinancialException[] @relation("FinancialExceptionCreator")
+  financialExceptionResolvers FinancialException[] @relation("FinancialExceptionResolver")
+  financialLedgerEntries FinancialLedgerEntry[]
+  notifications       Notification[]
+  notificationPreferences NotificationPreference[]
+  notificationEmails  NotificationEmail[]
+  supportCasesCreated SupportCase[] @relation("SupportCaseCreator")
+  supportCasesAssigned SupportCase[] @relation("SupportCaseAssignee")
+  supportMessages     SupportCaseMessage[]
+  supportCaseEvents   SupportCaseEvent[]
 
   @@map("users")
 }
@@ -175,8 +201,18 @@ enum PlatformRole {
 model Tenant {
   id            String       @id @default(uuid()) @db.Char(36)
   name          String       @db.VarChar(160)
+  legalName     String?      @map("legal_name") @db.VarChar(160)
   contactEmail  String?      @map("contact_email") @db.VarChar(254)
   contactPhone  String?      @map("contact_phone") @db.VarChar(16)
+  addressLine1  String?      @map("address_line_1") @db.VarChar(200)
+  addressLine2  String?      @map("address_line_2") @db.VarChar(200)
+  city          String?      @db.VarChar(100)
+  region        String?      @db.VarChar(100)
+  postalCode    String?      @map("postal_code") @db.VarChar(20)
+  country       String?      @db.VarChar(80)
+  website       String?      @db.VarChar(240)
+  description   String?      @db.VarChar(600)
+  taxId         String?      @map("tax_id") @db.VarChar(32)
   status        TenantStatus @default(PENDING)
   createdAt     DateTime     @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt     DateTime     @updatedAt @map("updated_at") @db.DateTime(3)
@@ -198,9 +234,70 @@ model Tenant {
   courierOperations  CourierOperation[]
   shippingLabels     ShippingLabel[]
   labelBatches       LabelBatch[]
+  codSettlements     CodSettlement[]
+  courierRemittances CourierRemittance[]
+  settlementImports  SettlementImport[]
+  financialEntries   FinancialLedgerEntry[]
+  financialExceptions FinancialException[]
+  notificationEvents NotificationEvent[]
+  notifications Notification[]
+  notificationPreferences NotificationPreference[]
+  notificationEmails NotificationEmail[]
+  supportCases SupportCase[]
+  supportMessages SupportCaseMessage[]
+  supportCaseEvents SupportCaseEvent[]
+  settings      TenantSettings?
 
   @@index([status, createdAt, id])
   @@map("tenants")
+}
+
+model TenantSettings {
+  tenantId                   String   @id @map("tenant_id") @db.Char(36)
+  timezone                   String   @default("Asia/Kolkata") @db.VarChar(64)
+  dateFormat                 String   @default("DD/MM/YYYY") @map("date_format") @db.VarChar(24)
+  timeFormat                 String   @default("24h") @map("time_format") @db.VarChar(8)
+  currency                   String   @default("INR") @db.Char(3)
+  weightUnit                 String   @default("kg") @map("weight_unit") @db.VarChar(8)
+  dimensionUnit              String   @default("cm") @map("dimension_unit") @db.VarChar(8)
+  defaultPackageLength       Int?     @map("default_package_length")
+  defaultPackageWidth        Int?     @map("default_package_width")
+  defaultPackageHeight       Int?     @map("default_package_height")
+  defaultPackageWeight       Int?     @map("default_package_weight")
+  defaultLabelFormat         String   @default("A4") @map("default_label_format") @db.VarChar(16)
+  defaultOrderFilter         String   @default("ALL") @map("default_order_filter") @db.VarChar(24)
+  defaultShipmentFilter      String   @default("ALL") @map("default_shipment_filter") @db.VarChar(24)
+  brandDisplayName           String?  @map("brand_display_name") @db.VarChar(160)
+  brandPrimaryColor          String?  @map("brand_primary_color") @db.Char(7)
+  brandSecondaryColor        String?  @map("brand_secondary_color") @db.Char(7)
+  revision                   Int      @default(0)
+  createdAt                  DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt                  DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  tenant                     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_settings")
+}
+
+model PlatformSettings {
+  id                            String   @id @default("default") @db.VarChar(16)
+  displayName                   String   @default("BrajMart Shipping") @map("display_name") @db.VarChar(160)
+  supportEmail                  String?  @map("support_email") @db.VarChar(254)
+  supportPhone                  String?  @map("support_phone") @db.VarChar(16)
+  defaultTimezone               String   @default("Asia/Kolkata") @map("default_timezone") @db.VarChar(64)
+  defaultLocale                 String   @default("en-IN") @map("default_locale") @db.VarChar(16)
+  defaultCurrency               String   @default("INR") @map("default_currency") @db.Char(3)
+  defaultWeightUnit             String   @default("kg") @map("default_weight_unit") @db.VarChar(8)
+  defaultDimensionUnit          String   @default("cm") @map("default_dimension_unit") @db.VarChar(8)
+  maxImportRows                 Int      @default(5000) @map("max_import_rows")
+  maxSupportCasesPage           Int      @default(50) @map("max_support_cases_page")
+  maintenanceMode               Boolean  @default(false) @map("maintenance_mode")
+  maintenanceMessage            String?  @map("maintenance_message") @db.VarChar(300)
+  operationalNotifications      Boolean  @default(true) @map("operational_notifications")
+  revision                      Int      @default(0)
+  createdAt                     DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt                     DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@map("platform_settings")
 }
 
 model TenantMembership {
@@ -429,13 +526,153 @@ enum BillingJobKind {
   TRACKING_POLL
   TRACKING_WEBHOOK
   LABEL_GENERATE
+  FINANCIAL_RECONCILIATION
+  FINANCIAL_IMPORT
+  FINANCIAL_STALE
+  NOTIFICATION_DISPATCH
+  EMAIL_DELIVERY
+  EMAIL_STALE
+  TRACKING_SWEEP
 }
 
 enum BillingJobState {
   QUEUED
+  CLAIMED
   RUNNING
+  RETRY_WAIT
+  FAILED
   DONE
   DEAD
+  DEAD_LETTER
+  CANCELLED
+}
+
+enum NotificationEventState {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+enum NotificationDeliveryState {
+  QUEUED
+  PROCESSING
+  SENT
+  DELIVERED
+  BOUNCED
+  FAILED
+  SUPPRESSED
+  UNKNOWN
+}
+
+enum SupportCaseStatus {
+  OPEN
+  TRIAGED
+  IN_PROGRESS
+  WAITING_FOR_MERCHANT
+  WAITING_FOR_INTERNAL_TEAM
+  RESOLVED
+  CLOSED
+}
+
+enum SupportCasePriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum SupportCaseSeverity {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+
+enum SupportMessageVisibility {
+  MERCHANT
+  INTERNAL
+}
+
+model SupportCase {
+  id                String            @id @default(uuid()) @db.Char(36)
+  tenantId          String            @map("tenant_id") @db.Char(36)
+  reference         String            @unique @db.VarChar(32)
+  idempotencyKey    String?           @unique @map("idempotency_key") @db.VarChar(180)
+  subject           String            @db.VarChar(180)
+  description       String            @db.Text
+  category          String            @db.VarChar(48)
+  subcategory       String?           @db.VarChar(80)
+  priority          SupportCasePriority @default(NORMAL)
+  severity          SupportCaseSeverity @default(NORMAL)
+  status            SupportCaseStatus  @default(OPEN)
+  createdById       String            @map("created_by_id") @db.Char(36)
+  assignedToId      String?           @map("assigned_to_id") @db.Char(36)
+  relatedOrderId    String?           @map("related_order_id") @db.Char(36)
+  relatedShipmentId String?           @map("related_shipment_id") @db.Char(36)
+  relatedAwb        String?           @map("related_awb") @db.VarChar(96)
+  relatedPaymentId  String?           @map("related_payment_id") @db.VarChar(64)
+  relatedInvoiceId  String?           @map("related_invoice_id") @db.VarChar(64)
+  relatedSettlementId String?         @map("related_settlement_id") @db.Char(36)
+  resolutionSummary String?           @map("resolution_summary") @db.Text
+  closureReason     String?           @map("closure_reason") @db.VarChar(300)
+  reopenReason      String?           @map("reopen_reason") @db.VarChar(300)
+  revision          Int               @default(0)
+  resolvedAt        DateTime?         @map("resolved_at") @db.DateTime(3)
+  closedAt          DateTime?         @map("closed_at") @db.DateTime(3)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.DateTime(3)
+  tenant            Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  creator           User              @relation("SupportCaseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  assignee          User?             @relation("SupportCaseAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  messages          SupportCaseMessage[]
+  events            SupportCaseEvent[]
+
+  @@index([tenantId, status, priority, updatedAt, id])
+  @@index([tenantId, createdAt, id])
+  @@index([assignedToId, status, updatedAt, id])
+  @@index([createdById])
+  @@map("support_cases")
+}
+
+model SupportCaseMessage {
+  id         String                 @id @default(uuid()) @db.Char(36)
+  caseId     String                 @map("case_id") @db.Char(36)
+  tenantId   String                 @map("tenant_id") @db.Char(36)
+  authorId   String                 @map("author_id") @db.Char(36)
+  visibility SupportMessageVisibility @default(MERCHANT)
+  body       String                 @db.Text
+  createdAt  DateTime               @default(now()) @map("created_at") @db.DateTime(3)
+  case       SupportCase            @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  tenant     Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  author     User                   @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, caseId, createdAt, id])
+  @@index([authorId])
+  @@index([caseId])
+  @@map("support_case_messages")
+}
+
+model SupportCaseEvent {
+  id         String              @id @default(uuid()) @db.Char(36)
+  caseId     String              @map("case_id") @db.Char(36)
+  tenantId   String              @map("tenant_id") @db.Char(36)
+  actorId    String?             @map("actor_id") @db.Char(36)
+  requestId  String              @map("request_id") @db.Char(36)
+  action     String              @db.VarChar(48)
+  fromStatus SupportCaseStatus?  @map("from_status")
+  toStatus   SupportCaseStatus?  @map("to_status")
+  detail     Json?
+  createdAt  DateTime            @default(now()) @map("created_at") @db.DateTime(3)
+  case       SupportCase         @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actor      User?               @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, caseId, createdAt, id])
+  @@index([tenantId, createdAt, id])
+  @@index([actorId])
+  @@index([caseId])
+  @@map("support_case_events")
 }
 
 model BusinessSubscription {
@@ -538,17 +775,79 @@ model BillingJob {
   subjectId String @map("subject_id") @db.Char(36)
   dedupeKey String @unique @map("dedupe_key") @db.VarChar(120)
   state BillingJobState @default(QUEUED)
+  queue WorkerQueue @default(GENERAL)
+  correlationId String @default(uuid()) @map("correlation_id") @db.Char(36)
+  scheduleId String? @map("schedule_id") @db.Char(36)
   runAt DateTime @map("run_at") @db.DateTime(3)
   leaseUntil DateTime? @map("lease_until") @db.DateTime(3)
   claimToken String? @map("claim_token") @db.Char(36)
+  workerId String? @map("worker_id") @db.VarChar(120)
+  claimedAt DateTime? @map("claimed_at") @db.DateTime(3)
+  startedAt DateTime? @map("started_at") @db.DateTime(3)
+  completedAt DateTime? @map("completed_at") @db.DateTime(3)
+  failedAt DateTime? @map("failed_at") @db.DateTime(3)
   attempts Int @default(0)
+  maxAttempts Int @default(8) @map("max_attempts")
+  backoffSeconds Int @default(30) @map("backoff_seconds")
+  payloadVersion Int @default(1) @map("payload_version")
+  payload Json?
   lastError String? @map("last_error") @db.VarChar(48)
+  lastFailureClass String? @map("last_failure_class") @db.VarChar(24)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  schedule AutomationSchedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  attemptHistory BillingJobAttempt[]
 
   @@index([state, runAt, id])
   @@index([state, leaseUntil, id])
   @@index([kind, subjectId])
+  @@index([queue, state, runAt, id])
+  @@index([correlationId])
+  @@index([scheduleId, runAt])
   @@map("billing_jobs")
+}
+
+model BillingJobAttempt {
+  id String @id @default(uuid()) @db.Char(36)
+  jobId String @map("job_id") @db.Char(36)
+  attempt Int
+  workerId String @map("worker_id") @db.VarChar(120)
+  claimToken String? @map("claim_token") @db.Char(36)
+  correlationId String @map("correlation_id") @db.Char(36)
+  startedAt DateTime @map("started_at") @db.DateTime(3)
+  finishedAt DateTime? @map("finished_at") @db.DateTime(3)
+  durationMs Int? @map("duration_ms")
+  outcome String? @db.VarChar(32)
+  retryable Boolean @default(false)
+  errorCode String? @map("error_code") @db.VarChar(48)
+  errorMessage String? @map("error_message") @db.VarChar(160)
+  job BillingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, attempt])
+  @@index([jobId, startedAt, id])
+  @@index([workerId, startedAt])
+  @@map("billing_job_attempts")
+}
+
+model AutomationSchedule {
+  id String @id @default(uuid()) @db.Char(36)
+  key String @unique @db.VarChar(120)
+  kind BillingJobKind
+  timezone String @db.VarChar(64)
+  cron String @db.VarChar(32)
+  enabled Boolean @default(true)
+  nextRunAt DateTime @map("next_run_at") @db.DateTime(3)
+  lastRunAt DateTime? @map("last_run_at") @db.DateTime(3)
+  lastOutcome String? @map("last_outcome") @db.VarChar(32)
+  lastError String? @map("last_error") @db.VarChar(160)
+  catchUpLimit Int @default(1) @map("catch_up_limit")
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.DateTime(3)
+  jobs BillingJob[]
+
+  @@index([enabled, nextRunAt, id])
+  @@index([kind, enabled, nextRunAt])
+  @@map("automation_schedules")
 }
 
 model CourierProvider {
@@ -561,6 +860,10 @@ model CourierProvider {
   assignments   TenantCourierAssignment[]
   courierQuotes CourierQuote[]
   shipments Shipment[]
+  codSettlements CodSettlement[]
+  courierRemittances CourierRemittance[]
+  financialExceptions FinancialException[]
+  settlementImports SettlementImport[]
 
   @@map("courier_providers")
 }
@@ -685,6 +988,7 @@ model Order {
   shipments Shipment[]
   courierQuotes CourierQuote[]
   courierOperations CourierOperation[]
+  codSettlements CodSettlement[]
 
   @@unique([tenantId, merchantKey])
   @@unique([tenantId, id])
@@ -724,6 +1028,7 @@ model OrderEvent {
   actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
   @@id([tenantId, orderId, revision])
+  @@index([tenantId, createdAt])
   @@map("merchant_order_events")
 }
 
@@ -893,6 +1198,8 @@ model Shipment {
   operations CourierOperation[]
   tracking TrackingSync?
   labels ShippingLabel[]
+  codSettlement CodSettlement?
+  remittances CourierRemittance[]
 
   @@unique([tenantId, activeOrderId])
   @@unique([providerId, environment, awbKey])
@@ -1017,6 +1324,7 @@ model TrackingSync {
 
   @@unique([tenantId, providerId, shipmentId])
   @@index([providerId, lastSuccessAt])
+  @@index([tenantId, status, statusAt])
   @@map("tracking_syncs")
 }
 
@@ -1044,6 +1352,7 @@ model TrackingEvent {
   @@unique([shipmentId, eventKey])
   @@index([tenantId, shipmentId, ingestedAt, id])
   @@index([shipmentId, rank, occurredAt, fingerprint])
+  @@index([tenantId, occurredAt, id])
   @@map("tracking_events")
 }
 
@@ -1198,5 +1507,407 @@ model LabelBatchItem {
   @@id([tenantId, batchId, position])
   @@index([tenantId, labelId])
   @@map("label_batch_items")
+}
+
+enum CodSettlementStatus {
+  NOT_APPLICABLE
+  PENDING
+  PARTIAL
+  SETTLED
+  DISPUTED
+  REVERSED
+}
+
+enum RemittanceSource {
+  PROVIDER_API
+  PROVIDER_WEBHOOK
+  STATEMENT_UPLOAD
+  MANUAL
+}
+
+enum RemittanceState {
+  PENDING
+  MATCHED
+  UNMATCHED
+  DISPUTED
+  REVERSED
+}
+
+enum RemittanceVerification {
+  UNVERIFIED
+  VERIFIED
+  REJECTED
+}
+
+enum SettlementImportState {
+  PREVIEW
+  CONFIRMED
+  FAILED
+  EXPIRED
+}
+
+enum SettlementImportRowState {
+  VALID
+  INVALID
+  DUPLICATE
+  IMPORTED
+  UNMATCHED
+}
+
+enum FinancialEntryKind {
+  COD_EXPECTED
+  COD_RECEIVED
+  COURIER_DEDUCTION
+  ADJUSTMENT
+  REVERSAL
+}
+
+enum FinancialEntryDirection {
+  DEBIT
+  CREDIT
+}
+
+enum FinancialEntryState {
+  POSTED
+  REVERSED
+}
+
+enum FinancialExceptionKind {
+  UNKNOWN_AWB
+  AMOUNT_MISMATCH
+  DUPLICATE_ENTRY
+  MISSING_SHIPMENT
+  INVALID_REFERENCE
+  DISPUTED_AMOUNT
+}
+
+enum FinancialExceptionState {
+  OPEN
+  RESOLVED
+  REJECTED
+}
+
+model CodSettlement {
+  id                String              @id @default(uuid()) @db.Char(36)
+  tenantId          String              @map("tenant_id") @db.Char(36)
+  providerId        String              @map("provider_id") @db.Char(36)
+  shipmentId        String              @map("shipment_id") @db.Char(36)
+  orderId           String              @map("order_id") @db.Char(36)
+  currency          String              @db.Char(3)
+  expectedAmount    Decimal             @map("expected_amount") @db.Decimal(14, 2)
+  collectedAmount   Decimal?            @map("collected_amount") @db.Decimal(14, 2)
+  reportedAmount    Decimal             @default(0) @map("reported_amount") @db.Decimal(14, 2)
+  receivedAmount    Decimal             @default(0) @map("received_amount") @db.Decimal(14, 2)
+  deductionAmount   Decimal             @default(0) @map("deduction_amount") @db.Decimal(14, 2)
+  discrepancyAmount Decimal             @default(0) @map("discrepancy_amount") @db.Decimal(14, 2)
+  status            CodSettlementStatus @default(PENDING)
+  lastReconciledAt  DateTime?           @map("last_reconciled_at") @db.DateTime(3)
+  settledAt         DateTime?           @map("settled_at") @db.DateTime(3)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.DateTime(3)
+  tenant            Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  provider          CourierProvider     @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  shipment          Shipment            @relation(fields: [tenantId, providerId, shipmentId], references: [tenantId, providerId, id], onDelete: Restrict)
+  order             Order               @relation(fields: [tenantId, orderId], references: [tenantId, id], onDelete: Restrict)
+  remittances       CourierRemittance[]
+  entries           FinancialLedgerEntry[] @relation("SettlementLedgerEntries")
+  exceptions        FinancialException[]
+
+  @@unique([tenantId, shipmentId])
+  @@unique([tenantId, providerId, shipmentId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, updatedAt, id])
+  @@index([tenantId, providerId, updatedAt, id])
+  @@map("cod_settlements")
+}
+
+model CourierRemittance {
+  id                String                 @id @default(uuid()) @db.Char(36)
+  tenantId          String                 @map("tenant_id") @db.Char(36)
+  providerId        String                 @map("provider_id") @db.Char(36)
+  shipmentId        String?                @map("shipment_id") @db.Char(36)
+  settlementId      String?                @map("settlement_id") @db.Char(36)
+  importId          String?                @map("import_id") @db.Char(36)
+  source            RemittanceSource
+  state             RemittanceState        @default(PENDING)
+  verification      RemittanceVerification @default(UNVERIFIED)
+  awb               String                 @db.VarChar(96)
+  externalReference String?                @map("external_reference") @db.VarChar(128)
+  idempotencyKey    String                 @map("idempotency_key") @db.VarChar(180)
+  grossAmount       Decimal                @map("gross_amount") @db.Decimal(14, 2)
+  deductionAmount   Decimal                @default(0) @map("deduction_amount") @db.Decimal(14, 2)
+  currency          String                 @db.Char(3)
+  reportedAt        DateTime               @map("reported_at") @db.DateTime(3)
+  evidenceRef       String                 @map("evidence_ref") @db.VarChar(180)
+  note              String?                @db.VarChar(300)
+  verifiedAt        DateTime?              @map("verified_at") @db.DateTime(3)
+  verifiedById      String?                @map("verified_by_id") @db.Char(36)
+  createdById       String                 @map("created_by_id") @db.Char(36)
+  createdAt         DateTime               @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime               @updatedAt @map("updated_at") @db.DateTime(3)
+  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  provider          CourierProvider        @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  shipment          Shipment?              @relation(fields: [tenantId, providerId, shipmentId], references: [tenantId, providerId, id], onDelete: Restrict)
+  settlement        CodSettlement?         @relation(fields: [tenantId, settlementId], references: [tenantId, id], onDelete: Restrict)
+  import            SettlementImport?      @relation(fields: [tenantId, importId], references: [tenantId, id], onDelete: Restrict)
+  creator           User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  verifier          User?                  @relation("RemittanceVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  entries           FinancialLedgerEntry[] @relation("RemittanceLedgerEntries")
+  exceptions        FinancialException[]
+  importRows        SettlementImportRow[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, providerId, idempotencyKey])
+  @@index([tenantId, awb, reportedAt, id])
+  @@index([tenantId, state, reportedAt, id])
+  @@map("courier_remittances")
+}
+
+model SettlementImport {
+  id            String                @id @default(uuid()) @db.Char(36)
+  tenantId      String                @map("tenant_id") @db.Char(36)
+  providerId    String                @map("provider_id") @db.Char(36)
+  uploadedBy    String                @map("uploaded_by") @db.Char(36)
+  confirmedBy   String?               @map("confirmed_by") @db.Char(36)
+  filename      String                @db.VarChar(120)
+  contentType   String                @map("content_type") @db.VarChar(120)
+  digest        String                @db.Char(64)
+  fileSize      Int                   @map("file_size")
+  rowCount      Int                   @map("row_count")
+  validRows     Int                   @map("valid_rows")
+  invalidRows   Int                   @map("invalid_rows")
+  duplicateRows Int                   @map("duplicate_rows")
+  importedRows  Int                   @default(0) @map("imported_rows")
+  state         SettlementImportState @default(PREVIEW)
+  errorCode     String?               @map("error_code") @db.VarChar(48)
+  expiresAt     DateTime              @map("expires_at") @db.DateTime(3)
+  confirmedAt   DateTime?             @map("confirmed_at") @db.DateTime(3)
+  createdAt     DateTime              @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt     DateTime              @updatedAt @map("updated_at") @db.DateTime(3)
+  tenant        Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  provider      CourierProvider       @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  uploader      User                  @relation("SettlementUploader", fields: [uploadedBy], references: [id], onDelete: Restrict)
+  confirmer     User?                 @relation("SettlementConfirmer", fields: [confirmedBy], references: [id], onDelete: SetNull)
+  rows          SettlementImportRow[]
+  remittances   CourierRemittance[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, providerId, digest])
+  @@index([tenantId, createdAt, id])
+  @@index([state, expiresAt, id])
+  @@map("settlement_imports")
+}
+
+model SettlementImportRow {
+  tenantId          String                  @map("tenant_id") @db.Char(36)
+  importId          String                  @map("import_id") @db.Char(36)
+  row               Int
+  state             SettlementImportRowState
+  awb               String?                 @db.VarChar(96)
+  externalReference String?                 @map("external_reference") @db.VarChar(128)
+  grossAmount       Decimal?                @map("gross_amount") @db.Decimal(14, 2)
+  deductionAmount   Decimal?                @map("deduction_amount") @db.Decimal(14, 2)
+  currency          String?                 @db.Char(3)
+  reportedAt        DateTime?               @map("reported_at") @db.DateTime(3)
+  evidenceRef       String?                 @map("evidence_ref") @db.VarChar(180)
+  payload           Json?
+  errors            Json?
+  remittanceId      String?                 @map("remittance_id") @db.Char(36)
+  import            SettlementImport        @relation(fields: [tenantId, importId], references: [tenantId, id], onDelete: Restrict)
+  remittance        CourierRemittance?      @relation(fields: [tenantId, remittanceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@id([tenantId, importId, row])
+  @@index([tenantId, importId, state, row])
+  @@map("settlement_import_rows")
+}
+
+model FinancialLedgerEntry {
+  id             String                 @id @default(uuid()) @db.Char(36)
+  tenantId       String                 @map("tenant_id") @db.Char(36)
+  settlementId   String?                @map("settlement_id") @db.Char(36)
+  remittanceId   String?                @map("remittance_id") @db.Char(36)
+  kind           FinancialEntryKind
+  direction      FinancialEntryDirection
+  state          FinancialEntryState    @default(POSTED)
+  amount         Decimal                @db.Decimal(14, 2)
+  currency       String                 @db.Char(3)
+  idempotencyKey String                 @map("idempotency_key") @db.VarChar(180)
+  reversalOfId   String?                @map("reversal_of_id") @db.Char(36)
+  reason         String                 @db.VarChar(300)
+  metadata       Json?
+  actorId        String?                @map("actor_id") @db.Char(36)
+  postedAt       DateTime               @default(now()) @map("posted_at") @db.DateTime(3)
+  createdAt      DateTime               @default(now()) @map("created_at") @db.DateTime(3)
+  tenant         Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  settlement     CodSettlement?         @relation("SettlementLedgerEntries", fields: [tenantId, settlementId], references: [tenantId, id], onDelete: Restrict)
+  remittance     CourierRemittance?     @relation("RemittanceLedgerEntries", fields: [tenantId, remittanceId], references: [tenantId, id], onDelete: Restrict)
+  actor          User?                  @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  reversalOf     FinancialLedgerEntry?  @relation("LedgerReversals", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversals      FinancialLedgerEntry[] @relation("LedgerReversals")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, postedAt, id])
+  @@index([tenantId, settlementId, postedAt, id])
+  @@map("financial_ledger_entries")
+}
+
+model FinancialException {
+  id             String                  @id @default(uuid()) @db.Char(36)
+  tenantId       String                  @map("tenant_id") @db.Char(36)
+  providerId     String?                 @map("provider_id") @db.Char(36)
+  shipmentId     String?                 @map("shipment_id") @db.Char(36)
+  remittanceId   String?                 @map("remittance_id") @db.Char(36)
+  settlementId   String?                 @map("settlement_id") @db.Char(36)
+  importId       String?                 @map("import_id") @db.Char(36)
+  kind           FinancialExceptionKind
+  state          FinancialExceptionState @default(OPEN)
+  awb            String?                 @db.VarChar(96)
+  expectedAmount Decimal?                @map("expected_amount") @db.Decimal(14, 2)
+  reportedAmount Decimal?                @map("reported_amount") @db.Decimal(14, 2)
+  currency       String?                 @db.Char(3)
+  reason         String                  @db.VarChar(300)
+  resolution     String?                 @db.VarChar(300)
+  createdById    String?                 @map("created_by_id") @db.Char(36)
+  resolvedById   String?                 @map("resolved_by_id") @db.Char(36)
+  createdAt      DateTime                @default(now()) @map("created_at") @db.DateTime(3)
+  resolvedAt     DateTime?               @map("resolved_at") @db.DateTime(3)
+  tenant         Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  provider       CourierProvider?        @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  settlement     CodSettlement?          @relation(fields: [tenantId, settlementId], references: [tenantId, id], onDelete: Restrict)
+  remittance     CourierRemittance?      @relation(fields: [tenantId, remittanceId], references: [tenantId, id], onDelete: Restrict)
+  importer       User?                   @relation("FinancialExceptionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  resolver       User?                   @relation("FinancialExceptionResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, state, createdAt, id])
+  @@index([tenantId, providerId, awb])
+  @@map("financial_exceptions")
+}
+
+model NotificationEvent {
+  id          String                 @id @default(uuid()) @db.Char(36)
+  eventKey    String                 @unique @map("event_key") @db.VarChar(180)
+  tenantId    String?                @map("tenant_id") @db.Char(36)
+  category    String                 @db.VarChar(32)
+  kind        String                 @db.VarChar(80)
+  payload     Json
+  state       NotificationEventState @default(PENDING)
+  attempts    Int                    @default(0)
+  lastError   String?                @map("last_error") @db.VarChar(120)
+  createdAt   DateTime               @default(now()) @map("created_at") @db.DateTime(3)
+  processedAt DateTime?              @map("processed_at") @db.DateTime(3)
+  tenant      Tenant?                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  notifications Notification[]
+  emails      NotificationEmail[]
+
+  @@index([state, createdAt, id])
+  @@index([tenantId, createdAt, id])
+  @@map("notification_events")
+}
+
+model Notification {
+  id        String   @id @default(uuid()) @db.Char(36)
+  eventId   String   @map("event_id") @db.Char(36)
+  tenantId  String?  @map("tenant_id") @db.Char(36)
+  userId    String   @map("user_id") @db.Char(36)
+  category  String   @db.VarChar(32)
+  title     String   @db.VarChar(180)
+  body      String   @db.VarChar(500)
+  link      String?  @db.VarChar(240)
+  readAt    DateTime? @map("read_at") @db.DateTime(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  event     NotificationEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  tenant    Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emails    NotificationEmail[]
+
+  @@unique([eventId, userId])
+  @@index([userId, readAt, createdAt, id])
+  @@index([tenantId, createdAt, id])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id           String   @id @default(uuid()) @db.Char(36)
+  userId       String   @map("user_id") @db.Char(36)
+  tenantId     String?  @map("tenant_id") @db.Char(36)
+  scopeKey     String   @unique @map("scope_key") @db.VarChar(180)
+  category     String   @db.VarChar(32)
+  inAppEnabled Boolean  @default(true) @map("in_app_enabled")
+  emailEnabled Boolean  @default(true) @map("email_enabled")
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenant       Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([userId, tenantId, category])
+  @@map("notification_preferences")
+}
+
+model NotificationEmail {
+  id                String                   @id @default(uuid()) @db.Char(36)
+  eventId           String?                  @map("event_id") @db.Char(36)
+  notificationId    String?                  @map("notification_id") @db.Char(36)
+  tenantId          String?                  @map("tenant_id") @db.Char(36)
+  userId            String                   @map("user_id") @db.Char(36)
+  templateKey       String                   @map("template_key") @db.VarChar(80)
+  templateVersion   Int                      @map("template_version")
+  recipient         String                   @db.VarChar(254)
+  subject           String                   @db.VarChar(180)
+  textBody          String                   @map("text_body") @db.Text
+  htmlBody          String                   @map("html_body") @db.Text
+  state             NotificationDeliveryState @default(QUEUED)
+  providerMessageId String?                  @map("provider_message_id") @db.VarChar(160)
+  idempotencyKey    String                   @unique @map("idempotency_key") @db.VarChar(180)
+  correlationId     String                   @map("correlation_id") @db.Char(36)
+  attempts          Int                      @default(0)
+  nextAttemptAt     DateTime                 @map("next_attempt_at") @db.DateTime(3)
+  lastError         String?                  @map("last_error") @db.VarChar(160)
+  queuedAt          DateTime                 @default(now()) @map("queued_at") @db.DateTime(3)
+  sentAt            DateTime?                @map("sent_at") @db.DateTime(3)
+  deliveredAt       DateTime?                @map("delivered_at") @db.DateTime(3)
+  createdAt         DateTime                 @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt         DateTime                 @updatedAt @map("updated_at") @db.DateTime(3)
+  event             NotificationEvent?       @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  notification      Notification?            @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+  tenant            Tenant?                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user              User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveryEvents    NotificationDeliveryEvent[]
+
+  @@index([state, nextAttemptAt, id])
+  @@index([tenantId, createdAt, id])
+  @@index([userId, createdAt, id])
+  @@map("notification_emails")
+}
+
+model NotificationDeliveryEvent {
+  id              String                   @id @default(uuid()) @db.Char(36)
+  providerEventId String                   @unique @map("provider_event_id") @db.VarChar(180)
+  emailId         String?                  @map("email_id") @db.Char(36)
+  state           NotificationDeliveryState
+  occurredAt      DateTime?                @map("occurred_at") @db.DateTime(3)
+  receivedAt      DateTime                 @default(now()) @map("received_at") @db.DateTime(3)
+  detail          Json?
+  email           NotificationEmail?       @relation(fields: [emailId], references: [id], onDelete: SetNull)
+
+  @@index([emailId, receivedAt, id])
+  @@map("notification_delivery_events")
+}
+
+model NotificationTemplate {
+  id               String   @id @default(uuid()) @db.Char(36)
+  templateKey      String   @map("template_key") @db.VarChar(80)
+  version          Int
+  subject          String   @db.VarChar(180)
+  htmlBody         String   @map("html_body") @db.Text
+  textBody         String   @map("text_body") @db.Text
+  requiredVariables Json    @map("required_variables")
+  active           Boolean  @default(false)
+  createdAt        DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@unique([templateKey, version])
+  @@index([templateKey, active])
+  @@map("notification_templates")
 }
 

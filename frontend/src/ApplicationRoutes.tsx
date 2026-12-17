@@ -16,6 +16,7 @@ const workspaceRoutes: Record<string, readonly string[]> = {
   orders: ["new", ":orderId", ":orderId/edit"], imports: [":importId"],
   shipments: [":shipmentId"], "create-shipment": [":orderId"], "shipment-activity": [":operationId"],
   tracking: [":shipmentId"],
+  support: [":caseId"],
 };
 
 export default function ApplicationRoutes() {

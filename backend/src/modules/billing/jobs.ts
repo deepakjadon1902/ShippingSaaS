@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { BillingCheckout, BillingJob, Prisma, PrismaClient } from "../../generated/prisma/client.js";
+import type { BillingCheckout, BillingJob, BillingJobKind, Prisma, PrismaClient } from "../../generated/prisma/client.js";
+import type { BillingJobState } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import { lockTenant } from "../tenancy/scope.js";
 import { applyPayment, attachOrder, getOrCreateOrder, validateOrder } from "./payments.js";
@@ -8,23 +9,81 @@ import { day, recordState } from "./subscriptions.js";
 
 export const maxJobAttempts = 8;
 const clearLease = { claimToken: null, leaseUntil: null };
-const eligible = (now: Date) => ({ OR: [
-  { state: "QUEUED" as const, runAt: { lte: now } }, { state: "RUNNING" as const, leaseUntil: { lte: now } },
+const eligible = (now: Date): Prisma.BillingJobWhereInput => ({ OR: [
+  { state: { in: ["QUEUED", "RETRY_WAIT"] as BillingJobState[] }, runAt: { lte: now } },
+  { state: { in: ["CLAIMED", "RUNNING"] as BillingJobState[] }, leaseUntil: { lte: now } },
 ] });
 
-export async function claimJob(db: PrismaClient, now: Date, id?: string) {
-  const pending = await db.billingJob.findMany({ where: { ...eligible(now), id }, orderBy: [{ runAt: "asc" }, { id: "asc" }], take: 10 });
+export type JobFailureClass = "TRANSIENT" | "PERMANENT" | "AMBIGUOUS" | "RATE_LIMITED" | "VALIDATION";
+
+/**
+ * Jobs are persisted data, so workers must reject unknown envelope versions or
+ * primitive payloads before dispatching a handler. Existing jobs use subjectId
+ * as their durable input and therefore keep a null payload.
+ */
+export function validateJobPayload(job: Pick<BillingJob, "payloadVersion" | "payload">) {
+  if (job.payloadVersion !== 1) {
+    throw new ApiError(422, "JOB_PAYLOAD_UNSUPPORTED", "The background job payload version is not supported.");
+  }
+  if (job.payload !== null && (typeof job.payload !== "object" || Array.isArray(job.payload))) {
+    throw new ApiError(422, "JOB_PAYLOAD_INVALID", "The background job payload is invalid.");
+  }
+}
+
+export const jobPolicy = (kind: BillingJobKind) => ({
+  maxAttempts: kind === "COURIER_OPERATION" ? 1 : maxJobAttempts,
+  backoffSeconds: kind === "TRACKING_POLL" || kind === "TRACKING_WEBHOOK" ? 60 : 30,
+  ambiguousExternalEffect: kind === "COURIER_OPERATION",
+});
+
+export function classifyJobFailure(error: unknown, kind: BillingJobKind): { code: string; class: JobFailureClass; retryable: boolean } {
+  const code = error instanceof ApiError ? error.code : "JOB_EXECUTION_FAILED";
+  const status = error instanceof ApiError ? error.status : 500;
+  const validation = status === 400 || status === 409 || status === 422;
+  const rateLimited = status === 429 || code.includes("RATE_LIMIT");
+  // A courier mutation can have reached the provider even when the worker
+  // receives an unclassified exception. Never turn that uncertainty into an
+  // automatic duplicate mutation; the reconciliation handler owns recovery.
+  const ambiguous = kind === "COURIER_OPERATION";
+  if (ambiguous) return { code, class: "AMBIGUOUS", retryable: false };
+  if (validation) return { code, class: "VALIDATION", retryable: false };
+  if (rateLimited) return { code, class: "RATE_LIMITED", retryable: true };
+  return { code, class: "TRANSIENT", retryable: true };
+}
+
+const workerName = (workerId?: string) => workerId?.trim() || `worker-${randomUUID()}`;
+
+export async function claimJob(db: PrismaClient, now: Date, id?: string, kind?: Prisma.BillingJobWhereInput["kind"], workerId?: string) {
+  // Existing targeted callers that omit `kind` are business/courier workers.
+  // Keep the communication outbox queues isolated unless they are explicitly
+  // requested by the worker dispatcher.
+  const kindFilter: Prisma.BillingJobWhereInput = kind ? { kind } : {
+    kind: { notIn: ["NOTIFICATION_DISPATCH", "EMAIL_DELIVERY", "EMAIL_STALE"] },
+  };
+  const pending = await db.billingJob.findMany({ where: { ...eligible(now), id, ...kindFilter }, orderBy: [{ runAt: "asc" }, { id: "asc" }], take: 10 });
   for (const job of pending) {
     const where = { id: job.id, attempts: job.attempts, ...eligible(now) };
-    if (job.attempts >= maxJobAttempts) {
-      await db.billingJob.updateMany({ where, data: { ...clearLease, state: "DEAD", lastError: "LEASE_EXPIRED" } });
+    const policy = jobPolicy(job.kind);
+    if (job.attempts >= (job.maxAttempts || policy.maxAttempts)) {
+      await db.billingJob.updateMany({ where, data: { ...clearLease, state: "DEAD", failedAt: now, lastError: "LEASE_EXPIRED", lastFailureClass: "TRANSIENT" } });
       continue;
     }
     const claimToken = randomUUID();
     const leaseUntil = new Date(now.valueOf() + 60_000);
+    const owner = workerName(workerId);
     const { count } = await db.billingJob.updateMany({ where,
-      data: { state: "RUNNING", claimToken, leaseUntil, attempts: { increment: 1 } } });
-    if (count) return { ...job, state: "RUNNING" as const, claimToken, leaseUntil, attempts: job.attempts + 1 };
+      data: { state: "RUNNING", claimToken, leaseUntil, workerId: owner, claimedAt: now, startedAt: now,
+        attempts: { increment: 1 }, queue: job.kind === "TRACKING_POLL" || job.kind === "TRACKING_WEBHOOK" ? "TRACKING" : "GENERAL" } });
+    if (count) {
+      // Manual retries in older platform routes reset the live attempt counter
+      // to zero. Keep the durable history monotonic while preserving that
+      // compatibility counter for the existing workers.
+      const previous = await db.billingJobAttempt.findFirst({ where: { jobId: job.id }, orderBy: { attempt: "desc" }, select: { attempt: true } });
+      const attempt = Math.max(job.attempts + 1, (previous?.attempt ?? 0) + 1);
+      await db.billingJobAttempt.create({ data: { jobId: job.id, attempt, workerId: owner, claimToken,
+        correlationId: job.correlationId, startedAt: now } });
+      return { ...job, state: "RUNNING" as const, claimToken, leaseUntil, attempts: attempt, workerId: owner, startedAt: now };
+    }
   }
   return undefined;
 }
@@ -39,20 +98,37 @@ export async function finishJob(db: PrismaClient, job: BillingJob, tenantId: str
       leaseUntil: { gt: new Date() } }, select: { id: true } });
     if (!owned || !job.claimToken) return false;
     const next = await work(tx);
+    const finishedAt = new Date();
     const data = next && !(next instanceof Date)
-      ? { state: next.dead ? "DEAD" as const : "QUEUED" as const, runAt: next.retryAt, lastError: next.code }
-      : { attempts: 0, lastError: null, ...(next ? { state: "QUEUED" as const, runAt: next } : { state: "DONE" as const }) };
-    await tx.billingJob.update({ where: { id: job.id }, data: { ...clearLease, ...data } });
+      ? { state: next.dead ? "DEAD" as const : "QUEUED" as const, runAt: next.retryAt, lastError: next.code,
+          failedAt: next.dead ? finishedAt : null, lastFailureClass: next.dead ? "PERMANENT" : "TRANSIENT" }
+      : { attempts: 0, lastError: null, lastFailureClass: null, ...(next ? { state: "QUEUED" as const, runAt: next } : { state: "DONE" as const, completedAt: finishedAt }) };
+    await tx.billingJob.update({ where: { id: job.id }, data: { ...clearLease, workerId: null, ...data } });
+    await tx.billingJobAttempt.updateMany({ where: { jobId: job.id, claimToken: job.claimToken }, data: {
+      finishedAt, durationMs: Math.max(0, finishedAt.valueOf() - (job.startedAt?.valueOf() ?? finishedAt.valueOf())),
+      outcome: next && !(next instanceof Date) ? (next.dead ? "DEAD_LETTER" : "RETRY_WAIT") : next ? "RESCHEDULED" : "SUCCEEDED",
+      retryable: Boolean(next && !(next instanceof Date) && !next.dead), errorCode: next && !(next instanceof Date) ? next.code : null,
+    } });
     return true;
   }, { isolationLevel: "ReadCommitted", timeout: 15_000 });
 }
 
 export async function failJob(db: PrismaClient, job: BillingJob, error: unknown) {
-  const code = error instanceof ApiError ? error.code : "BILLING_JOB_ERROR";
-  const dead = job.attempts >= maxJobAttempts || (error instanceof ApiError && error.status === 422);
-  const delay = Math.min(3_600_000, 30_000 * 2 ** (job.attempts - 1)) + Math.floor(Math.random() * 5000);
+  const failure = classifyJobFailure(error, job.kind);
+  const code = failure.code;
+  const maxAttempts = job.maxAttempts || jobPolicy(job.kind).maxAttempts;
+  const dead = job.attempts >= maxAttempts || !failure.retryable;
+  const base = Math.max(1, job.backoffSeconds || jobPolicy(job.kind).backoffSeconds) * 1000;
+  const delay = Math.min(3_600_000, base * 2 ** Math.max(0, job.attempts - 1)) + Math.floor(Math.random() * 5000);
+  const finishedAt = new Date();
   await db.billingJob.updateMany({ where: { id: job.id, state: "RUNNING", claimToken: job.claimToken, leaseUntil: { gt: new Date() } },
-    data: { ...clearLease, state: dead ? "DEAD" : "QUEUED", lastError: code, runAt: new Date(Date.now() + delay) } });
+    data: { ...clearLease, workerId: null, state: dead ? "DEAD" : "QUEUED", lastError: code,
+      lastFailureClass: failure.class, failedAt: dead ? finishedAt : null, runAt: new Date(Date.now() + delay) } });
+  await db.billingJobAttempt.updateMany({ where: { jobId: job.id, claimToken: job.claimToken }, data: {
+    finishedAt, durationMs: Math.max(0, finishedAt.valueOf() - (job.startedAt?.valueOf() ?? finishedAt.valueOf())),
+    outcome: dead ? "DEAD_LETTER" : "RETRY_WAIT", retryable: failure.retryable, errorCode: code,
+    errorMessage: error instanceof ApiError ? error.message.slice(0, 160) : "The job failed.",
+  } });
   return code;
 }
 

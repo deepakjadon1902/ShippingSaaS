@@ -8,9 +8,13 @@ import { schedule } from "../billing/subscriptions.js";
 import { orderById, orderKey } from "../orders/orders.js";
 import { checkPermission, missing } from "../tenancy/permissions.js";
 import { auditTenant, lockTenant, tenantMembership, type TenantActor } from "../tenancy/scope.js";
-import { capability, type CourierRuntime } from "./credentials.js";
-import { availability, bookingInput, bookingResult, callProvider, cancellationInput, operationResult, pickupInput, providerCode,
+import { capability, type CourierRuntime, verifyCapability } from "./credentials.js";
+import { lifecycleSelect, shipmentWorkflow, terminalTracking } from "./lifecycle.js";
+import { availability, bookingInput, bookingResult, cancellationInput, operationResult, pickupInput, providerCode,
   ProviderFault, rate, readProviderError, snapshotSchema, type CallContext, type FailureCode, type Secrets, type Snapshot } from "./providers.js";
+import { courierCall } from "./telemetry.js";
+import { cancelSettlement, ensureCodSettlement } from "../financial/reconciliation.js";
+import { emitNotification } from "../notifications/service.js";
 
 export const operationKey = (tenantId: string, id: string) => ({ tenantId_id: { tenantId, id } });
 export const shipmentKey = operationKey;
@@ -55,21 +59,25 @@ export function context(access: Access, requestId: string, reference: string, si
 
 export async function serviceability(runtime: CourierRuntime, access: Access, snapshot: Snapshot, requestId: string) {
   try {
-    const result = await callProvider((signal) => access.adapter.serviceability!(snapshot.assumptions, context(access, requestId, requestId, signal)), runtime.timeoutMs);
-    return { ...redactedResult(availability.parse(result), access.secrets), providerId: access.provider.id,
+    const result = await courierCall(runtime, access.adapter, "SERVICEABILITY", requestId, async (signal) =>
+      redactedResult(availability.parse(await access.adapter.serviceability!(snapshot.assumptions, context(access, requestId, requestId, signal))), access.secrets),
+    (value) => ({ outcome: value.available ? "SUCCESS" : "REJECTED" }));
+    return { ...result, providerId: access.provider.id,
       providerName: access.provider.name, checkedAt: new Date() };
   } catch (error) { throw readProviderError(error); }
 }
 
 export async function fetchQuote(runtime: CourierRuntime, access: Access, snapshot: Snapshot, requestId: string) {
   try {
-    const result = await callProvider((signal) => access.adapter.rate!(snapshot.assumptions, context(access, requestId, requestId, signal)), runtime.timeoutMs);
-    const validated = redactedResult(rate.parse(result), access.secrets);
-    const received = new Date();
-    const remoteExpiry = validated.expiresAt ? new Date(validated.expiresAt).valueOf() : Infinity;
-    if (!(remoteExpiry > received.valueOf())) throw new ProviderFault("INVALID_RESPONSE");
-    const localExpiry = received.valueOf() + 15 * 60_000;
-    return { ...validated, retrievedAt: received, usableUntil: new Date(Math.min(remoteExpiry, localExpiry)), sourceExpiry: remoteExpiry <= localExpiry };
+    return await courierCall(runtime, access.adapter, "RATES", requestId, async (signal) => {
+      const result = await access.adapter.rate!(snapshot.assumptions, context(access, requestId, requestId, signal));
+      const validated = redactedResult(rate.parse(result), access.secrets);
+      const received = new Date();
+      const remoteExpiry = validated.expiresAt ? new Date(validated.expiresAt).valueOf() : Infinity;
+      if (!(remoteExpiry > received.valueOf())) throw new ProviderFault("INVALID_RESPONSE");
+      const localExpiry = received.valueOf() + 15 * 60_000;
+      return { ...validated, retrievedAt: received, usableUntil: new Date(Math.min(remoteExpiry, localExpiry)), sourceExpiry: remoteExpiry <= localExpiry };
+    });
   } catch (error) { throw readProviderError(error); }
 }
 
@@ -129,13 +137,18 @@ export async function prepareOperation(db: Prisma.TransactionClient, runtime: Co
     activeKey = `order:${orderId}`;
   } else {
     shipmentId = input.shipmentId;
-    const shipment = await db.shipment.findUnique({ where: shipmentKey(tenantId, shipmentId) });
+    const shipment = await db.shipment.findUnique({ where: shipmentKey(tenantId, shipmentId), select: {
+      ...lifecycleSelect, environment: true, providerId: true, orderId: true, awb: true, providerRef: true,
+    } });
     if (!shipment) throw missing();
     if (shipment.state !== "BOOKED" || shipment.environment !== runtime.environment) {
       throw new ApiError(409, "SHIPMENT_STATE_INVALID", "Only an eligible booked shipment can use this operation.");
     }
     ({ providerId, orderId } = shipment);
     access = await capability(db, runtime, tenantId, providerId, method[input.kind]);
+    if (!shipmentWorkflow(shipment).beforePickup) {
+      throw new ApiError(409, "SHIPMENT_ALREADY_MOVING", "Pickup and cancellation requests are only available before the shipment moves.");
+    }
     const booked = await db.courierOperation.findFirst({ where: { tenantId, shipmentId, kind: "BOOKING", state: "CONFIRMED" },
       select: { credentialId: true } });
     if (!booked || booked.credentialId !== access.credential.id) {
@@ -169,8 +182,9 @@ const terminal = (state: CourierOperationState) => state === "CONFIRMED" || stat
 const recoveryDelay = 60_000;
 const jobLease = (job: BillingJob) => ({ id: job.id, state: "RUNNING" as const, claimToken: job.claimToken, leaseUntil: { gt: new Date() } });
 type Normalized = z.infer<typeof bookingResult> | z.infer<typeof operationResult>;
+type OperationCode = FailureCode | "SHIPMENT_PROGRESS_CHANGED" | "TRACKING_CONFLICT";
 async function recordResult(tx: Prisma.TransactionClient, current: CourierOperation, state: CourierOperationState,
-  code: FailureCode | null, reference?: string, shipmentId?: string) {
+  code: OperationCode | null, reference?: string, shipmentId?: string) {
   const row = await tx.courierOperation.update({ where: operationKey(current.tenantId, current.id),
     data: { state, code, ...(terminal(state) && { activeKey: null, input: {} }),
       ...(reference && { providerRef: reference }), ...(shipmentId && { shipmentId }) } });
@@ -215,9 +229,16 @@ async function dispatchAccess(tx: Prisma.TransactionClient, runtime: CourierRunt
       await recordResult(tx, row, "FAILED", "QUOTE_EXPIRED");
       return null;
     }
-  } else if (row.kind === "PICKUP" && Date.parse(pickupInput.parse(row.input).from) <= Date.now()) {
-    await recordResult(tx, row, "FAILED", "ORDER_CHANGED");
-    return null;
+  } else {
+    const shipment = row.shipmentId && await tx.shipment.findUnique({ where: shipmentKey(row.tenantId, row.shipmentId), select: lifecycleSelect });
+    if (!shipment || !shipmentWorkflow(shipment).beforePickup) {
+      await recordResult(tx, row, "FAILED", "SHIPMENT_PROGRESS_CHANGED");
+      return null;
+    }
+    if (row.kind === "PICKUP" && Date.parse(pickupInput.parse(row.input).from) <= Date.now()) {
+      await recordResult(tx, row, "FAILED", "ORDER_CHANGED");
+      return null;
+    }
   }
   return access;
 }
@@ -242,37 +263,52 @@ async function begin(db: PrismaClient, runtime: CourierRuntime, job: BillingJob,
   }, { isolationLevel: "ReadCommitted" });
 }
 
+function providerOutcome(result: Normalized): Normalized {
+  // Only an explicit rejection can close a request that may have reached the courier.
+  return result.state === "FAILED" && result.code !== "REJECTED" ? { state: "UNCERTAIN", code: result.code } : result;
+}
+
+function summarize(result: Normalized) {
+  const outcome = result.state === "CONFIRMED" ? "SUCCESS" : result.state === "FAILED" ? "REJECTED" : result.state;
+  return { outcome, code: "code" in result ? result.code : undefined } as const;
+}
+
 async function providerMutation(runtime: CourierRuntime, access: Access, row: CourierOperation): Promise<Normalized> {
   const adapter = access.adapter;
   if (row.kind === "BOOKING" && adapter.requiresServiceability) {
     try {
-      if (!adapter.serviceability) return { state: "FAILED", code: "NOT_SUPPORTED" };
+      if (!verifyCapability(runtime, adapter.code, access.provider.capabilities, "SERVICEABILITY")) return { state: "FAILED", code: "NOT_SUPPORTED" };
       const available = await serviceability(runtime, access, bookingInput.parse(row.input).snapshot, row.requestId);
       if (!available.available) return { state: "FAILED", code: "REJECTED" };
     } catch { return { state: "FAILED", code: "UNAVAILABLE" }; }
   }
   try {
-    const result = await callProvider(async (signal) => {
+    return await courierCall(runtime, adapter, method[row.kind], row.requestId, async (signal) => {
       const request = context(access, row.requestId, row.id, signal);
+      let result: Normalized;
       switch (row.kind) {
-        case "BOOKING": return bookingResult.parse(await adapter.book!(bookingInput.parse(row.input), request));
-        case "PICKUP": return operationResult.parse(await adapter.pickup!(pickupInput.parse(row.input), request));
-        case "CANCELLATION": return operationResult.parse(await adapter.cancel!(cancellationInput.parse(row.input), request));
+        case "BOOKING": result = bookingResult.parse(await adapter.book!(bookingInput.parse(row.input), request)); break;
+        case "PICKUP": result = operationResult.parse(await adapter.pickup!(pickupInput.parse(row.input), request)); break;
+        case "CANCELLATION": result = operationResult.parse(await adapter.cancel!(cancellationInput.parse(row.input), request)); break;
       }
-    }, runtime.timeoutMs);
-    return redactedResult(result, access.secrets);
+      return providerOutcome(redactedResult(result, access.secrets));
+    }, summarize);
   } catch (error) { return { state: "UNCERTAIN", code: providerCode(error) }; }
 }
 
+export function operationLookup(adapter: Access["adapter"], kind: CourierOperationKind) {
+  return kind === "BOOKING" ? adapter.findBooking : kind === "PICKUP" ? adapter.findPickup : adapter.findCancellation;
+}
+
 async function lookup(runtime: CourierRuntime, access: Access, row: CourierOperation) {
-  const adapter = access.adapter;
-  const find = row.kind === "BOOKING" ? adapter.findBooking : row.kind === "PICKUP" ? adapter.findPickup : adapter.findCancellation;
+  const { adapter } = access;
+  const find = operationLookup(adapter, row.kind);
   if (!find) return { state: "UNCERTAIN", code: "OPERATOR_REVIEW" } as const;
-  return callProvider(async (signal) => {
+  return courierCall(runtime, adapter, `${row.kind}_LOOKUP`, row.requestId, async (signal) => {
     const result = await find.call(adapter, { reference: row.id, providerReference: row.providerRef ?? undefined },
       context(access, row.requestId, row.id, signal));
-    return redactedResult((row.kind === "BOOKING" ? bookingResult : operationResult).parse(result), access.secrets);
-  }, runtime.timeoutMs);
+    return providerOutcome(redactedResult((row.kind === "BOOKING" ? bookingResult : operationResult).parse(result), access.secrets));
+  }, summarize);
 }
 
 async function complete(tx: Prisma.TransactionClient, row: CourierOperation, access: Access, result: Normalized) {
@@ -287,11 +323,42 @@ async function complete(tx: Prisma.TransactionClient, row: CourierOperation, acc
       snapshot: { ...snapshot, items: [] }, items: { createMany: { data: snapshot.items.map(({ line, productName, sku, quantity, unitPrice }) =>
         ({ line, productName, sku, quantity, unitPrice })) } } },
       select: { id: true } });
+    await ensureCodSettlement(tx, { tenantId: row.tenantId, providerId: row.providerId, shipmentId: shipment.id, orderId: row.orderId,
+      currency, codAmount: snapshot.assumptions.codAmount, actorId: row.actorId, requestId: row.requestId });
     await recordResult(tx, row, "CONFIRMED", null, result.reference, shipment.id);
+    await emitNotification(tx, {
+      eventKey: `shipment-booked:${shipment.id}`,
+      tenantId: row.tenantId,
+      category: "SHIPMENT",
+      kind: "SHIPMENT_BOOKED",
+      title: "Shipment booked",
+      body: "Your shipment was confirmed by the courier.",
+      link: `/app/shipments/${shipment.id}`,
+      email: { templateKey: "general", values: {} },
+      correlationId: row.requestId,
+    });
     return;
   }
   if (result.state === "CONFIRMED" && row.kind === "CANCELLATION" && row.shipmentId) {
+    const shipment = await tx.shipment.findUniqueOrThrow({ where: shipmentKey(row.tenantId, row.shipmentId),
+      select: { tracking: { select: { status: true } } } });
+    if (terminalTracking(shipment.tracking?.status)) {
+      await recordResult(tx, row, "UNCERTAIN", "TRACKING_CONFLICT", result.reference);
+      return;
+    }
     await tx.shipment.update({ where: shipmentKey(row.tenantId, row.shipmentId), data: { state: "CANCELLED", activeOrderId: null, cancelledAt: new Date() } });
+    await cancelSettlement(tx, row.tenantId, row.shipmentId, row.actorId, row.requestId);
+    await emitNotification(tx, {
+      eventKey: `shipment-cancelled:${row.shipmentId}:${row.id}`,
+      tenantId: row.tenantId,
+      category: "SHIPMENT",
+      kind: "SHIPMENT_CANCELLED",
+      title: "Shipment cancelled",
+      body: "The shipment cancellation was confirmed by the courier.",
+      link: `/app/shipments/${row.shipmentId}`,
+      email: { templateKey: "general", values: {} },
+      correlationId: row.requestId,
+    });
   }
   await recordResult(tx, row, result.state, "code" in result ? result.code : null, "reference" in result ? result.reference : undefined);
 }
@@ -318,8 +385,7 @@ export async function runCourierOperation(db: PrismaClient, runtime: CourierRunt
       await finishJob(db, job, row.tenantId, async (tx) => {
         await complete(tx, current, access, result);
         if (terminal(result.state) || (result.state === "UNCERTAIN" && result.code === "OPERATOR_REVIEW")) return;
-        const canLookup = current.kind === "BOOKING" ? access.adapter.findBooking : current.kind === "PICKUP" ? access.adapter.findPickup : access.adapter.findCancellation;
-        if (!canLookup) return;
+        if (!operationLookup(access.adapter, current.kind)) return;
         if (Date.now() - (current.dispatchedAt ?? new Date()).valueOf() > 24 * 60 * 60_000) return;
         return new Date(Date.now() + recoveryDelay);
       });
@@ -334,9 +400,13 @@ export async function runCourierOperation(db: PrismaClient, runtime: CourierRunt
   }
 }
 
-export async function queueReview(db: Prisma.TransactionClient, actor: TenantActor, row: CourierOperation) {
+export async function queueReview(db: Prisma.TransactionClient, runtime: CourierRuntime, actor: TenantActor, row: CourierOperation) {
   const where = { dedupeKey: jobKey(row.id) };
   if (terminal(row.state) || row.state === "QUEUED") throw new ApiError(409, "RECONCILIATION_UNAVAILABLE", "Only uncertain or pending requests can be reconciled.");
+  const access = await capability(db, runtime, row.tenantId, row.providerId, method[row.kind]);
+  if (access.credential.id !== row.credentialId || access.adapter.version !== row.adapterVersion || !operationLookup(access.adapter, row.kind)) {
+    throw new ApiError(409, "RECONCILIATION_UNAVAILABLE", "A verified lookup for the original courier account is required.");
+  }
   const { count } = await db.billingJob.updateMany({ where: { ...where, state: { in: ["DEAD", "DONE", "QUEUED"] } },
     data: { state: "QUEUED", attempts: 0, lastError: null, runAt: new Date() } });
   if (!count) throw new ApiError(409, "RECONCILIATION_BUSY", "This courier operation is already being processed.");

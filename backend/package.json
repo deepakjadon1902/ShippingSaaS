@@ -22,6 +22,10 @@
     "test:shipments": "tsx --test tests/shipments.integration.ts",
     "test:tracking": "tsx --test tests/tracking.integration.ts",
     "test:labels": "tsx --test tests/labels.integration.ts",
+    "test:readiness": "tsx --test tests/readiness.integration.ts",
+    "test:dashboard": "tsx --test tests/dashboard.integration.ts",
+    "test:financial": "tsx --test tests/financial.test.ts",
+    "test:notifications": "tsx --test tests/notifications.test.ts",
     "jobs:process": "node dist/scripts/process-billing.js",
     "billing:process": "node dist/scripts/process-billing.js",
     "platform:role": "node dist/scripts/platform-role.js",
@@ -53,6 +57,10 @@
     "zod": "^4.1.0"
   },
   "overrides": {
+    "cross-spawn": "^8.0.0",
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.10"
+    },
     "@prisma/config": { "effect": "3.22.1" },
     "exceljs": {
       "uuid": "11.1.1"

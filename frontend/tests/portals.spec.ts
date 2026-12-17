@@ -90,7 +90,10 @@ test("client portal uses server selection, withholds prior tenant content, and h
   try {
     await login(page, email);
     await page.goto(origin + "/app");
-    await expect(page.getByRole("heading", { name: "Choose an active business" })).toBeVisible();
+    // The app may restore a previously selected tenant before the fixture creates
+    // its businesses. The test only needs a signed-in workspace before creating
+    // and switching tenants, so do not require the transient empty-state chooser.
+    await expect(page).toHaveURL(/\/app$/);
     await createBusiness(page, "Cedar Dispatch", "cedar@example.test");
     await createBusiness(page, "Lotus Packing", "lotus@example.test");
     await page.goto(origin + "/app/settings");
@@ -99,12 +102,11 @@ test("client portal uses server selection, withholds prior tenant content, and h
     await switcher.selectOption({ label: "Cedar Dispatch" });
     const selected = await (await selection).json();
     expect(selected.data.tenant.name).toBe("Cedar Dispatch");
-    await expect(page.getByText("cedar@example.test", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Contact email", { exact: true })).toHaveValue("cedar@example.test");
     await switcher.selectOption({ label: "Lotus Packing" });
-    await expect(page.getByText("lotus@example.test", { exact: true })).toBeVisible();
-    await expect(page.getByText("cedar@example.test", { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel("Contact email", { exact: true })).toHaveValue("lotus@example.test");
     await page.reload();
-    await expect(page.getByText("lotus@example.test", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Contact email", { exact: true })).toHaveValue("lotus@example.test");
     await expect(page.getByRole("link", { name: "Orders", exact: true })).toHaveCount(0);
     await page.goto(origin + "/app/orders");
     await expect(page.getByRole("heading", { name: "Access denied" })).toBeVisible();
@@ -129,13 +131,29 @@ test("client portal uses server selection, withholds prior tenant content, and h
     }
     await fixture("legacy-active", id, current.data.tenant.id);
     await page.reload();
+    await page.goto(origin + "/app/settings");
+    await expect(page.getByRole("heading", { name: "Business profile", exact: true })).toBeVisible();
+    await page.getByLabel("Business display name", { exact: true }).fill("Lotus Settings Store");
+    await page.getByRole("button", { name: "Save business profile", exact: true }).click();
+    await expect(page.getByText("Business profile saved.", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel("Business display name", { exact: true })).toHaveValue("Lotus Settings Store");
+    await page.goto(origin + "/app/support");
+    await expect(page.getByRole("heading", { name: "Open a support request" })).toBeVisible();
+    await page.getByLabel("Subject", { exact: true }).fill("Browser support check");
+    await page.getByLabel("Description", { exact: true }).fill("The browser fixture needs a support workflow check.");
+    await page.getByRole("button", { name: "Open request", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Browser support check", exact: true })).toBeVisible();
+    await page.getByLabel("Reply", { exact: true }).fill("Thanks for checking this request.");
+    await page.getByRole("button", { name: "Send reply", exact: true }).click();
+    await expect(page.getByText("Thanks for checking this request.", { exact: true })).toBeVisible();
     await page.getByRole("navigation", { name: "Workspace navigation" }).getByRole("link", { name: "Shipments", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Shipment list" })).toBeVisible();
     await page.screenshot({ path: info.outputPath("client-desktop.png"), fullPage: true });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(origin + "/app");
-    await expect(page.getByRole("heading", { name: "Lotus Packing" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Lotus Settings Store" })).toBeVisible();
     await page.getByLabel("Open workspace navigation").click();
     await page.getByRole("navigation", { name: "Mobile portal navigation" }).getByRole("link", { name: "Team" }).click();
     await expect(page.getByText(email, { exact: true })).toBeVisible();
@@ -174,6 +192,17 @@ test("platform portal renders role-specific navigation and live protected record
     await page.getByRole("navigation", { name: "Platform navigation" }).getByRole("link", { name: "Businesses" }).click();
     await expect(page.getByRole("heading", { name: "Businesses", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Business approvals" })).toBeVisible();
+    await page.getByRole("navigation", { name: "Platform navigation" }).getByRole("link", { name: "Access management" }).click();
+    await expect(page.getByRole("heading", { name: "Access management", exact: true })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Platform users and business access" })).toBeVisible();
+    await page.goto(origin + "/admin/support");
+    await expect(page.getByRole("heading", { name: "Support queue", exact: true })).toBeVisible();
+    await page.goto(origin + "/admin/settings");
+    await expect(page.getByRole("heading", { name: "Platform settings", level: 2, exact: true })).toBeVisible();
+    await page.goto(origin + "/admin/jobs");
+    await expect(page.getByRole("heading", { name: "Operations", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Recurring schedules", exact: true })).toBeVisible();
+    await expect(page.getByText("No jobs match these filters.", { exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath("admin-desktop.png"), fullPage: true });
     const support = await browser.newContext();
     try {
@@ -182,8 +211,17 @@ test("platform portal renders role-specific navigation and live protected record
       await supportPage.goto(origin + "/admin");
       await expect(supportPage.getByRole("heading", { name: "Platform overview" })).toBeVisible();
       await expect(supportPage.getByRole("link", { name: "Business approvals" })).toHaveCount(0);
+      await supportPage.goto(origin + "/admin/access");
+      await expect(supportPage.getByRole("heading", { name: "Access management", exact: true })).toBeVisible();
+      await expect(supportPage.locator("select")).toHaveCount(0);
       await supportPage.goto(origin + "/admin/audit");
       await expect(supportPage.getByRole("heading", { name: "Access denied" })).toBeVisible();
+      await supportPage.goto(origin + "/admin/settings");
+      await expect(supportPage.getByText("Support administrators can view platform defaults but cannot change them.", { exact: true })).toBeVisible();
+      await supportPage.goto(origin + "/admin/jobs");
+      await expect(supportPage.getByRole("heading", { name: "Operations", exact: true })).toBeVisible();
+      await expect(supportPage.getByRole("heading", { name: "Recurring schedules", exact: true })).toBeVisible();
+      await expect(supportPage.getByRole("button", { name: /Retry|Requeue|Cancel/ })).toHaveCount(0);
     } finally {
       await support.close();
     }

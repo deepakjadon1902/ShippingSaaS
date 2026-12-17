@@ -201,7 +201,8 @@ test("MariaDB-backed HTTP authorization enforces tenant, role and session bounda
       m.mutate("/tenants/invitations/accept", "POST", { token }),
       m.mutate("/tenants/invitations/accept", "POST", { token }),
     ]);
-    assert.deepEqual(accepted.map((row) => row.status).sort(), [200, 400]);
+    assert.deepEqual(accepted.map((row) => row.status).sort(), [200, 200]);
+    assert.equal(await db.tenantMembership.count({ where: { tenantId: alpha, userId: manager.id, status: "ACTIVE" } }), 1);
     const previous = await invite(operator.email, "OPERATOR");
     await result(await a.mutate(`${invitationPath(alpha)}/${previous.invitation.id}`, "DELETE"), 204);
     await result(await o.mutate("/tenants/invitations/accept", "POST", { token: previous.token }), 400);
@@ -233,13 +234,16 @@ test("MariaDB-backed HTTP authorization enforces tenant, role and session bounda
     await result(await m.mutate(memberPath(alpha, viewer.id), "PATCH", { role: "OPERATOR" }), 200);
     assert.equal((await result(await v.call("/tenants/active"), 200)).role, "OPERATOR");
     await result(await a.mutate(memberPath(alpha, alice.id), "DELETE"), 409);
+    await result(await a.mutate(memberPath(alpha, alice.id), "PATCH", { status: "SUSPENDED", reason: "owner self-change" }), 409);
+    await result(await a.mutate(memberPath(alpha, alice.id), "PATCH", { role: "MANAGER", reason: "owner self-change" }), 409);
     await result(await a.mutate(memberPath(alpha, alice.id), "PATCH", { role: "MANAGER" }), 409);
     await result(await a.mutate(memberPath(alpha, manager.id), "PATCH", { role: "OWNER" }), 200);
     const ownerChanges = await Promise.all([
       a.mutate(memberPath(alpha, alice.id), "PATCH", { role: "MANAGER" }),
       m.mutate(memberPath(alpha, manager.id), "PATCH", { role: "MANAGER" }),
     ]);
-    assert.deepEqual(ownerChanges.map((response) => response.status).sort(), [200, 409]);
+    assert.deepEqual(ownerChanges.map((response) => response.status).sort(), [409, 409]);
+    await result(await a.mutate(memberPath(alpha, manager.id), "PATCH", { role: "MANAGER", reason: "ownership handoff" }), 200);
     const activeOwner = await db.tenantMembership.findFirstOrThrow({ where: { tenantId: alpha, role: "OWNER", status: "ACTIVE" } });
     assert.equal(await db.tenantMembership.count({ where: { tenantId: alpha, role: "OWNER", status: "ACTIVE" } }), 1);
     if (activeOwner.userId === manager.id) {
@@ -269,7 +273,22 @@ test("MariaDB-backed HTTP authorization enforces tenant, role and session bounda
 
   await t.test("separate platform grants authorize and audit explicit lifecycle operations", async () => {
     const access = await result(await supportBrowser.call("/platform/me"), 200);
-    assert.deepEqual(access, { role: "SUPPORT_ADMIN", permissions: ["platform.clients.read"] });
+    assert.deepEqual(access, {
+      role: "SUPPORT_ADMIN",
+      permissions: [
+        "platform.clients.read",
+        "platform.settings.read",
+        "platform.financial.read",
+        "platform.communications.read",
+        "platform.support.read",
+        "platform.support.reply",
+        "platform.support.assign",
+        "platform.support.manage",
+        "platform.support.internal_note",
+        "platform.support.export",
+        "operations.jobs.read",
+      ],
+    });
     assert.equal((await result(await platform.call("/platform/me"), 200)).role, "SUPER_ADMIN");
     const supportList = await result(await supportBrowser.call("/platform/tenants"), 200);
     assert.ok(supportList.items.some((item: { id: string }) => item.id === alpha));
@@ -293,6 +312,14 @@ test("MariaDB-backed HTTP authorization enforces tenant, role and session bounda
     await result(await platform.mutate(statusPath(alpha), "PATCH", { status: "ACTIVE" }), 200);
     await result(await select(a, alpha), 200);
     await result(await platform.call("/platform/audit"), 200);
+    const users = await result(await platform.call("/platform/users"), 200);
+    assert.ok(users.items.some((item: { id: string; platformRole: { role: string } | null }) => item.id === support.id && item.platformRole?.role === "SUPPORT_ADMIN"));
+    assert.equal((await result(await platform.call(`/platform/users/${support.id}/memberships`), 200)).user.email, support.email);
+    assert.ok((await result(await platform.call("/platform/invitations"), 200)).items.length >= 1);
+    assert.ok((await result(await platform.call("/platform/access-audit"), 200)).items.length >= 1);
+    await result(await supportBrowser.call("/platform/users"), 200);
+    await result(await supportBrowser.mutate(`/platform/users/${support.id}/platform-role`, "PATCH", { role: "SUPPORT_ADMIN" }), 403);
+    await result(await platform.mutate(`/platform/users/${superAdmin.id}/platform-role`, "PATCH", { role: null }), 409);
     assert.equal(await db.platformAuditEvent.count({ where: { tenantId: alpha, action: "PLATFORM_TENANT_STATUS_CHANGED" } }), 2);
     await result(await select(a, gamma), 200);
     await result(await a.mutate(tenantPath(gamma), "DELETE"), 204);

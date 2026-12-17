@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/services/api-client";
 import { authApi } from "@/services/auth-api";
+import { clearSessionCache } from "@/services/session-cache";
 import { AuthField, AuthLayout, errorMessage, Notice, Submit, textLink, useAuthForm } from "./forms";
 
 function ConnectGoogle() {
@@ -29,18 +31,20 @@ export function Account() {
   const [search] = useSearchParams();
   const profile = useQuery({ queryKey: ["auth", "account"], queryFn: ({ signal }) => authApi.account(signal),
     refetchOnWindowFocus: true, gcTime: 0 });
-  const signOut = () => {
-    void navigate("/login", { replace: true });
-    client.removeQueries({ queryKey: ["auth"] });
-    client.removeQueries({ queryKey: ["businesses"] });
-    client.removeQueries({ queryKey: ["platform"] });
+  const signOut = async () => {
+    await clearSessionCache(client);
+    await navigate("/login", { replace: true });
   };
   const logout = useMutation({
     mutationFn: authApi.logout,
     onSuccess: signOut,
     onError: (error) => { if (error instanceof ApiError && error.details.status === 401) signOut(); },
   });
-  if (profile.error instanceof ApiError && profile.error.details.status === 401) return <Navigate to="/login" replace />;
+  const unauthenticated = profile.error instanceof ApiError && profile.error.details.status === 401;
+  useEffect(() => {
+    if (unauthenticated) void clearSessionCache(client);
+  }, [client, unauthenticated]);
+  if (unauthenticated) return <Navigate to="/login" replace />;
   return <AuthLayout title="Your account" help="Manage your sign-in and email verification.">
     {profile.isPending && <Notice>Checking your session…</Notice>}
     {profile.error && <div className="space-y-4">

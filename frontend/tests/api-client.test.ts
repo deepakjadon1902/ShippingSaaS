@@ -7,7 +7,10 @@ import { ApiError, createApiClient } from "../src/services/api-client";
 const live = z.object({ status: z.literal("ok") });
 
 test("normalizes environment-configured API origins and requires HTTPS for hosted builds", () => {
-  assert.equal(normalizeApiBase(undefined, true), "");
+  assert.equal(normalizeApiBase(undefined, false), "");
+  assert.throws(() => normalizeApiBase(undefined, true), /Hosted builds require/);
+  assert.throws(() => normalizeApiBase("https://127.0.0.1", true), /non-loopback/);
+  assert.throws(() => normalizeApiBase("https://sub.localhost", true), /non-loopback/);
   assert.equal(normalizeApiBase("https://api.shipping.example.test/", true), "https://api.shipping.example.test");
   assert.throws(() => normalizeApiBase("http://api.shipping.example.test", true));
   assert.throws(() => normalizeApiBase("https://secret@api.shipping.example.test", true));

@@ -7,7 +7,7 @@ import { actor, empty, id, pagination } from "../tenancy/http.js";
 import type { PlatformPermission, TenantPermission } from "../tenancy/permissions.js";
 import { pageOf, type TenantScope } from "../tenancy/scope.js";
 import { confirmImport, currentUpload, fileDigest, importById, importHistory, importView, prepareImport, previewRows, runOrderImportJob } from "./imports.js";
-import { changeOrder, createOrder, duplicateDraft, once, orderById, orderExportRows, orderList, updateDraft } from "./orders.js";
+import { changeOrder, createOrder, duplicateDraft, once, orderById, orderDetails, orderExportRows, orderList, reopenOrder, updateDraft } from "./orders.js";
 import { bulkInput, filters, merchantNumber, orderInput, revision, transitionInput } from "./validation.js";
 import { candidatesFrom, orderColumns, reportWorkbook, supportedMapping, templateWorkbook } from "./workbook.js";
 import { maxColumns, xlsxType, type ImportLimits } from "./workbook-safety.js";
@@ -63,7 +63,7 @@ export function mountOrders(router: Router, scope: TenantScope, limits: ImportLi
   router.get("/orders/:orderId", async (req, res) => {
     validate(empty, req.query);
     const tenantId = tenant(req);
-    res.json({ data: await scope.read(actor(res), tenantId, "orders.read", (tx) => orderById(tx, tenantId, order(req))) });
+    res.json({ data: await scope.read(actor(res), tenantId, "orders.read", (tx) => orderDetails(tx, tenantId, order(req))) });
   });
   router.get("/orders/:orderId/history", async (req, res) => {
     const tenantId = tenant(req);
@@ -98,6 +98,17 @@ export function mountOrders(router: Router, scope: TenantScope, limits: ImportLi
     const input = validate(transition, req.body);
     await scope.write(user, tenantId, changePermission(input.change.to), (db) => once(db, user, tenantId, key, ["state", orderId, input],
       () => changeOrder(db, user, tenantId, orderId, input.revision, input.change)));
+    res.status(204).end();
+  });
+  router.post("/orders/:orderId/reopen", async (req, res) => {
+    validate(empty, req.query);
+    const tenantId = tenant(req);
+    const orderId = order(req);
+    const user = actor(res);
+    const key = command(req);
+    const input = validate(z.strictObject({ revision }), req.body);
+    await scope.write(user, tenantId, "orders.update", (tx) => once(tx, user, tenantId, key, ["reopen", orderId, input.revision],
+      () => reopenOrder(tx, user, tenantId, orderId, input.revision)));
     res.status(204).end();
   });
   router.post("/orders/:orderId/duplicate", async (req, res) => {

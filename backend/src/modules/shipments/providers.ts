@@ -1,7 +1,8 @@
 import { z } from "zod";
-import type { CourierEnvironment } from "../../generated/prisma/enums.js";
+import { CourierCapabilityKind, type CourierEnvironment } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import type { TrackingStatus } from "../../generated/prisma/enums.js";
+import { catalogEvidence, permitsContract } from "./evidence.js";
 
 export const pin = z.string().regex(/^[1-9]\d{5}$/, "Enter a six-digit Indian PIN.");
 const physical = (scale: number, max: number) => z.string().regex(new RegExp(`^\\d{1,4}(?:\\.\\d{1,${scale}})?$`))
@@ -99,16 +100,31 @@ export interface ProviderAdapter extends Partial<ServiceabilityProvider>, Partia
 
 export class ProviderRegistry {
   private readonly items = new Map<string, ProviderAdapter>();
-  constructor(adapters: readonly ProviderAdapter[] = []) {
+  constructor(adapters: readonly ProviderAdapter[] = [], private readonly fixtures = false) {
     for (const adapter of adapters) {
       const key = `${adapter.code}:${adapter.environment}`;
       if (this.items.has(key) || !/^[A-Za-z0-9_.-]{1,32}$/.test(adapter.version)) throw new Error("Invalid courier adapter registry.");
       this.items.set(key, adapter);
     }
   }
-  get(code: string, environment: CourierEnvironment) { return this.items.get(`${code}:${environment}`); }
+  static forFixtures(adapters: readonly ProviderAdapter[]) { return new ProviderRegistry(adapters, true); }
+
+  get(code: string, environment: CourierEnvironment) {
+    const adapter = this.items.get(`${code}:${environment}`);
+    if (adapter && Object.values(CourierCapabilityKind).some((kind) => this.allows(adapter, kind))) return adapter;
+  }
+
+  allows(adapter: ProviderAdapter, kind: CourierCapabilityKind) {
+    if (this.items.get(`${adapter.code}:${adapter.environment}`) !== adapter || !adapter[capabilityMethods[kind]]) return false;
+    if (kind === "TRACKING" && !adapter.normalizeTrackingStatus) return false;
+    if (kind === "WEBHOOKS" && (!adapter.parseTrackingWebhook || !adapter.normalizeTrackingStatus)) return false;
+    if (adapter.code === "trackcourier" && kind !== "TRACKING") return false;
+    if (this.fixtures && adapter.environment === "SANDBOX" && !catalogEvidence(adapter.code)) return true;
+    return permitsContract(adapter.code, kind, adapter.version, adapter.environment);
+  }
+
   trackingCodes(environment: CourierEnvironment) {
-    return [...this.items.values()].filter((adapter) => adapter.environment === environment && adapter.tracking && adapter.normalizeTrackingStatus)
+    return [...this.items.values()].filter((adapter) => adapter.environment === environment && this.allows(adapter, "TRACKING"))
       .map(({ code }) => code);
   }
 }
@@ -121,7 +137,7 @@ export const capabilityMethods = {
 } as const;
 
 export class ProviderFault extends Error {
-  constructor(readonly code: FailureCode) { super(code); }
+  constructor(readonly code: FailureCode, readonly retryAfterSeconds?: number) { super(code); }
 }
 export function providerCode(error: unknown): FailureCode {
   if (error instanceof ProviderFault) return safeFailure.safeParse(error.code).data ?? "UNAVAILABLE";
@@ -130,8 +146,12 @@ export function providerCode(error: unknown): FailureCode {
 }
 export function readProviderError(error: unknown) {
   const code = providerCode(error);
-  return new ApiError(code === "TIMEOUT" ? 504 : code === "RATE_LIMITED" ? 429 : 502, `COURIER_${code}`,
-    "The courier could not return a verified result. Try again or choose another assigned service.");
+  const delay = error instanceof ProviderFault ? error.retryAfterSeconds : undefined;
+  const retry = code === "RATE_LIMITED" && delay && Number.isSafeInteger(delay) && delay > 0 ? Math.min(delay, 3600) : undefined;
+  return new ApiError(code === "TIMEOUT" ? 504 : code === "RATE_LIMITED" ? 429 : code === "REJECTED" || code === "NOT_SUPPORTED" ? 422 : 502,
+    `COURIER_${code}`, code === "REJECTED" ? "The courier declined this request. Review the route or choose another service." :
+      code === "NOT_SUPPORTED" ? "This courier capability does not cover the selected shipment." :
+        "The courier could not return a verified result. Try again or choose another assigned service.", retry ? { retryAfter: retry } : undefined);
 }
 
 export async function callProvider<T>(call: (signal: AbortSignal) => Promise<T>, timeout: number) {

@@ -15,7 +15,7 @@ export function SiteMetadata() {
     document.title = path ? publicTitle(path) : "BrajMart Shipping";
     const robots = document.querySelector('meta[name="robots"]');
     const description = document.querySelector('meta[name="description"]');
-    robots?.setAttribute("content", path ? "index,follow" : "noindex");
+    robots?.setAttribute("content", path && import.meta.env.MODE !== "staging" ? "index,follow" : "noindex");
     description?.setAttribute("content", path ? publicPages[path][1] : "");
     document.querySelector('link[rel="canonical"]')?.remove();
     if (path) {

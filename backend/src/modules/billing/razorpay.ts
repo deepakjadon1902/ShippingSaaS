@@ -37,6 +37,10 @@ export function verifyHmac(secret: string, payload: string | Buffer, signature: 
 }
 
 export function parseRazorpayEnv(source: NodeJS.ProcessEnv, environment: AppConfig["environment"]) {
+  const enabled = source.RAZORPAY_LIVE_ENABLED || "false";
+  if (!["true", "false"].includes(enabled) || (enabled === "true" && (environment !== "production" || source.RAZORPAY_MODE !== "live"))) {
+    throw new ConfigurationError("RAZORPAY_LIVE_ENABLED requires an explicitly configured production live gateway.");
+  }
   const schema = z.strictObject({ mode: z.enum(["test", "live"]), key: z.string().regex(/^rzp_(test|live)_[A-Za-z0-9]+$/),
     secret: z.string().min(8).max(256), webhook: z.string().min(12).max(256),
     previousWebhook: z.string().min(12).max(256).optional(), account: z.string().regex(/^acc_[A-Za-z0-9]+$/) });
@@ -50,7 +54,7 @@ export function parseRazorpayEnv(source: NodeJS.ProcessEnv, environment: AppConf
     result.data.secret === result.data.previousWebhook) {
     throw new ConfigurationError("The Razorpay environment is incomplete or incompatible with this application environment.");
   }
-  return result.data;
+  return result.data.mode === "live" && enabled !== "true" ? undefined : result.data;
 }
 
 export function createRazorpay(config: ReturnType<typeof parseRazorpayEnv>, transport = globalThis.fetch): Gateway | undefined {

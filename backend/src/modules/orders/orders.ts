@@ -4,6 +4,8 @@ import type { OrderSource, OrderState } from "../../generated/prisma/enums.js";
 import type { z } from "zod";
 import { ApiError } from "../../middleware/errors.js";
 import { missing } from "../tenancy/permissions.js";
+import { businessTimeZone, dateWindow } from "../dashboard/period.js";
+import { lifecycleSelect, openBooking, shipmentWorkflow } from "../shipments/lifecycle.js";
 import { pageOf, type PageQuery, type TenantActor } from "../tenancy/scope.js";
 import { decimal, merchantKey, minor, orderInput, type filters, type OrderInput, type transitionInput } from "./validation.js";
 
@@ -49,6 +51,22 @@ export async function orderById(db: Prisma.TransactionClient, tenantId: string, 
   return row;
 }
 
+export async function orderDetails(db: Prisma.TransactionClient, tenantId: string, id: string) {
+  const row = await orderById(db, tenantId, id);
+  const shipments = await db.shipment.findMany({ where: { tenantId, orderId: id }, take: 5,
+    orderBy: [{ bookedAt: "desc" }, { id: "desc" }], select: { ...lifecycleSelect, id: true, awb: true, activeOrderId: true,
+      provider: { select: { name: true } } } });
+  const booking = await db.courierOperation.findFirst({ where: { tenantId, orderId: id, kind: "BOOKING" },
+    orderBy: [{ activeKey: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+    select: { id: true, state: true, activeKey: true, code: true } });
+  return { ...row, fulfillment: {
+    shipments: shipments.map((shipment) => ({ id: shipment.id, awb: shipment.awb, provider: shipment.provider.name,
+      active: shipment.activeOrderId === id, status: shipmentWorkflow(shipment).status })),
+    booking: booking && { id: booking.id, state: booking.state, active: booking.activeKey !== null, code: booking.code },
+    canReopen: (row.state === "CONFIRMED" || row.state === "READY_TO_SHIP") && !shipments.length && !booking?.activeKey,
+  } };
+}
+
 async function currentOrder(db: Prisma.TransactionClient, tenantId: string, id: string, revision: number) {
   const row = await db.order.findUnique({ where: orderKey(tenantId, id) });
   if (!row) throw missing();
@@ -90,9 +108,10 @@ export async function changeOrder(db: Prisma.TransactionClient, actor: Actor, te
   change: z.infer<typeof transitionInput>) {
   const row = await currentOrder(db, tenantId, id, revision);
   if (!transitions[row.state].includes(change.to)) throw new ApiError(409, "ORDER_TRANSITION_INVALID", "This order cannot move to the selected state.");
-  if (change.to === "CANCELLED" && (await db.shipment.findUnique({ where: { tenantId_activeOrderId: { tenantId, activeOrderId: id } }, select: { id: true } }) ||
+  if ((change.to === "CANCELLED" || change.to === "READY_TO_SHIP") &&
+    (await db.shipment.findUnique({ where: { tenantId_activeOrderId: { tenantId, activeOrderId: id } }, select: { id: true } }) ||
     await db.courierOperation.findUnique({ where: { tenantId_activeKey: { tenantId, activeKey: `order:${id}` } }, select: { id: true } }))) {
-    throw new ApiError(409, "ORDER_SHIPMENT_EXISTS", "Resolve the shipment or courier booking before cancelling this order.");
+    throw new ApiError(409, "ORDER_SHIPMENT_EXISTS", "Resolve the shipment or courier booking before changing this order.");
   }
   if (change.to === "READY_TO_SHIP" && (!row.weightKg || !row.lengthCm || !row.widthCm || !row.heightCm)) {
     throw new ApiError(409, "ORDER_PACKAGE_INCOMPLETE", "Weight and all package dimensions are required to mark the order ready.");
@@ -101,6 +120,20 @@ export async function changeOrder(db: Prisma.TransactionClient, actor: Actor, te
     ...(change.to === "CANCELLED" ? { cancellationReason: change.reason } : {}) } });
   await history(db, actor, changed, change.to === "CANCELLED" ? "ORDER_CANCELLED" : "ORDER_STATE_CHANGED", row.state);
   return changed.id;
+}
+
+export async function reopenOrder(db: Prisma.TransactionClient, actor: Actor, tenantId: string, id: string, revision: number) {
+  const row = await currentOrder(db, tenantId, id, revision);
+  if (row.state !== "CONFIRMED" && row.state !== "READY_TO_SHIP") {
+    throw new ApiError(409, "ORDER_TRANSITION_INVALID", "Only a confirmed or ready order can be reopened.");
+  }
+  if (await db.shipment.findFirst({ where: { tenantId, orderId: id }, select: { id: true } }) ||
+    await db.courierOperation.findUnique({ where: { tenantId_activeKey: { tenantId, activeKey: `order:${id}` } }, select: { id: true } })) {
+    throw new ApiError(409, "ORDER_SHIPMENT_EXISTS", "This order has a shipment history or an unresolved booking and cannot be reopened.");
+  }
+  const updated = await db.order.update({ where: orderKey(tenantId, id), data: { state: "DRAFT", revision: { increment: 1 } } });
+  await history(db, actor, updated, "ORDER_REOPENED", row.state);
+  return updated.id;
 }
 
 export async function once(db: Prisma.TransactionClient, actor: Actor, tenantId: string, key: string, instruction: unknown,
@@ -122,9 +155,10 @@ export type OrderFilters = z.infer<typeof filters>;
 function filtered(tenantId: string, input: OrderFilters): Prisma.OrderWhereInput {
   const phrase = input.q?.replace(/[\\%_]/g, "\\$&");
   const phone = phrase && /^\+?[0-9(). -]+$/.test(phrase) ? phrase.replace(/[(). -]/g, "") : undefined;
-  const to = input.to ? new Date(new Date(input.to).valueOf() + 86_400_000) : undefined;
   return { tenantId, state: input.state, paymentMode: input.paymentMode,
-    ...(input.from || to ? { createdAt: { gte: input.from ? new Date(input.from) : undefined, lt: to } } : {}),
+    ...(input.from || input.to ? { createdAt: dateWindow(input.from, input.to, input.zone === businessTimeZone) } : {}),
+    ...(input.awaitingShipment && { AND: { state: { in: ["CONFIRMED", "READY_TO_SHIP"] },
+      shipments: { none: { activeOrderId: { not: null } } }, courierOperations: { none: openBooking } } }),
     ...(phrase ? { OR: [{ merchantKey: { contains: merchantKey(phrase) } }, { customerName: { contains: phrase } },
       ...(phone && /\d/.test(phone) ? [{ customerPhone: { contains: phone } }, { recipientPhone: { contains: phone } }] : [])] } : {}),
   };

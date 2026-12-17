@@ -35,7 +35,7 @@ export function parseAuthEnv(raw: NodeJS.ProcessEnv, app: AppConfig) {
     throw new ConfigurationError("Hosted authentication requires AUTH_SECRET.");
   }
   const frontendOrigin = env.AUTH_FRONTEND_ORIGIN ??
-    (app.allowedOrigins.has("http://127.0.0.1:5173") ? "http://127.0.0.1:5173" : [...app.allowedOrigins][0]);
+    (app.allowedOrigins.has("http://127.0.0.1:8080") ? "http://127.0.0.1:8080" : [...app.allowedOrigins][0]);
   if (!frontendOrigin || !app.allowedOrigins.has(frontendOrigin)) {
     throw new ConfigurationError("AUTH_FRONTEND_ORIGIN must be one of the approved origins.");
   }

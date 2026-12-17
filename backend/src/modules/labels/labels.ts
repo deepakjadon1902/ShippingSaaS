@@ -4,7 +4,7 @@ import type { BillingJob, Prisma, PrismaClient, ShippingLabel } from "../../gene
 import type { LabelType } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import { finishJob, maxJobAttempts } from "../billing/jobs.js";
-import { capability, type CourierRuntime } from "../shipments/credentials.js";
+import { capability, type CourierRuntime, verifyCapability } from "../shipments/credentials.js";
 import { pin, ProviderFault, snapshotSchema } from "../shipments/providers.js";
 import { id } from "../tenancy/http.js";
 import { auditTenant, lockTenant, tenantMembership, type TenantActor } from "../tenancy/scope.js";
@@ -49,7 +49,7 @@ const problem = (code: string) => new ApiError(422, code, messages[code] ?? "The
 export const confirmedShipment = {
   id: true, tenantId: true, providerId: true, environment: true, state: true, awb: true, providerRef: true,
   provider: { select: { code: true, name: true, enabled: true, capabilities: {
-    where: { kind: "LABEL_RETRIEVAL" }, select: { reference: true, verifiedAt: true, enabled: true },
+    where: { kind: "LABEL_RETRIEVAL" }, select: { kind: true, reference: true, verifiedAt: true, enabled: true },
   } } },
   order: { select: { merchantNumber: true } },
   operations: { where: { kind: "BOOKING", state: "CONFIRMED" }, orderBy: { createdAt: "asc" }, take: 1,
@@ -61,9 +61,8 @@ const booking = (row: ConfirmedShipment) => row.state === "BOOKED" && /^[A-Za-z0
   row.providerRef.trim() && row.operations[0]?.providerRef === row.providerRef;
 
 export function providerLabelCapability(runtime: LabelRuntime, row: ConfirmedShipment["provider"]) {
-  const adapter = runtime.courier.registry.get(row.code, runtime.courier.environment);
-  const verified = row.code !== "trackcourier" && adapter?.label && (adapter.labelMode === "READ_ONLY" || adapter.labelMode === "MAY_CREATE") &&
-    row.capabilities.some((proof) => proof.enabled && proof.reference.trim() && proof.verifiedAt <= new Date());
+  const adapter = verifyCapability(runtime.courier, row.code, row.capabilities, "LABEL_RETRIEVAL");
+  const verified = adapter?.label && (adapter.labelMode === "READ_ONLY" || adapter.labelMode === "MAY_CREATE");
   if (!verified) return "UNVERIFIED" as const;
   return row.enabled && runtime.courier.vault && runtime.vault ? "VERIFIED" as const : "UNAVAILABLE" as const;
 }
@@ -232,7 +231,7 @@ export async function runLabelJob(db: PrismaClient, runtime: LabelRuntime, job: 
     const work = await begin(db, runtime, label, job);
     if (!work) return { ok: true as const };
     const official = work.access && await getOfficialLabel(work.access.adapter, work.operation,
-      { awb: work.row.awb, providerRef: work.row.providerRef }, work.access.secrets, work.row.environment, label.id, runtime.courier.timeoutMs);
+      { awb: work.row.awb, providerRef: work.row.providerRef }, work.access.secrets, work.row.environment, label.id, runtime.courier);
     const internal = !official ? await buildMerchant(db, label, work.row, work.merchant) : undefined;
     const document = official ?? internal!;
     const size = await validateLabelPdf(document.bytes, internal?.format);

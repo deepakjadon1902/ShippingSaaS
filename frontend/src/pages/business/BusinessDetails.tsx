@@ -29,7 +29,7 @@ export function BusinessProfile({ context }: { context: TenantContext }) {
       <div><dt className="sr-only">Business contact email</dt><dd>{tenant.contactEmail ?? "No contact email"}</dd></div>
       <div><dt className="sr-only">Business contact phone</dt><dd>{tenant.contactPhone ?? "No contact phone"}</dd></div>
     </dl>
-    <Allowed context={context} permission="tenant.update">
+    <Allowed context={context} permission="settings.business.manage">
       <details className="mt-4">
         <summary className="cursor-pointer font-semibold">Edit profile</summary>
         <form className="mt-3 space-y-3" onSubmit={form.submit(async ({ name, contactEmail, contactPhone }) => {

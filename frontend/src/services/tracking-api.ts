@@ -10,7 +10,7 @@ const tracking = z.object({
 });
 const event = z.object({
   id: z.uuid(), status: z.string(), code: z.string(), description: z.string().nullable(), location: z.string().nullable(),
-  occurredAt: z.string().nullable(), providerDate: z.string().nullable(), ingestedAt: z.string(),
+  occurredAt: z.string().nullable(), providerDate: z.string().nullable(), ingestedAt: z.string(), futureDated: z.boolean().optional(),
 });
 const provider = z.object({
   id: z.uuid(), name: z.string(), code: z.string(), polling: z.boolean(), webhooks: z.boolean(), state: z.string(),

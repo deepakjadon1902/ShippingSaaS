@@ -1,0 +1,54 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { ApiError } from "@/services/api-client";
+import { platformAccessApi } from "@/services/platform-access-api";
+import { platformSupportApi, supportPriorities, supportSeverities, supportStatuses } from "@/services/support-api";
+import { isUnauthorized } from "../portal/guards";
+import { PortalFailure, PortalMessage } from "../portal/PortalShell";
+
+const labels: Record<string, string> = { OPEN: "Open", TRIAGED: "Triaged", IN_PROGRESS: "In progress", WAITING_FOR_MERCHANT: "Waiting for merchant", WAITING_FOR_INTERNAL_TEAM: "Waiting internally", RESOLVED: "Resolved", CLOSED: "Closed", LOW: "Low", NORMAL: "Normal", HIGH: "High", URGENT: "Urgent", CRITICAL: "Critical" };
+const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" });
+
+function Failure({ error, retry }: { error: unknown; retry?: () => void }) {
+  if (isUnauthorized(error)) return <PortalMessage title="Sign in required"><p>Your session has ended.</p></PortalMessage>;
+  return <PortalFailure error={error instanceof Error ? error : new Error("The support queue could not be loaded.")} retry={retry} />;
+}
+
+export function AdminSupport({ canManage }: { canManage: boolean }) {
+  const [filters, setFilters] = useState<{ status?: typeof supportStatuses[number]; priority?: typeof supportPriorities[number]; q?: string }>({});
+  const list = useQuery({ queryKey: ["platform-support", filters], queryFn: ({ signal }) => platformSupportApi.list(signal, filters), gcTime: 0 });
+  const [selected, setSelected] = useState<string>();
+  if (selected) return <AdminSupportDetail caseId={selected} canManage={canManage} onBack={() => setSelected(undefined)} />;
+  if (list.error) return <Failure error={list.error} retry={() => { void list.refetch(); }} />;
+  return <div className="support-space"><section className="portal-card"><div className="portal-section-heading"><div><p className="eyebrow">Service desk</p><h2>Support queue</h2><p className="portal-muted">Investigate case references and operational context without changing courier or financial state.</p></div><button className="shipping-button secondary" onClick={async () => { const blob = await platformSupportApi.export(); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = "support-cases.csv"; link.click(); URL.revokeObjectURL(url); }}>Export cases</button></div>
+    <form className="inline-filter" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); setFilters({ q: String(data.get("q")).trim() || undefined, status: (String(data.get("status")) || undefined) as typeof supportStatuses[number] | undefined, priority: (String(data.get("priority")) || undefined) as typeof supportPriorities[number] | undefined }); }}>
+      <input name="q" type="search" placeholder="Reference, subject, AWB or order" maxLength={120} /><select name="status" defaultValue=""><option value="">All statuses</option>{supportStatuses.map((value) => <option key={value} value={value}>{labels[value]}</option>)}</select><select name="priority" defaultValue=""><option value="">All priorities</option>{supportPriorities.map((value) => <option key={value} value={value}>{labels[value]}</option>)}</select><button className="shipping-button secondary">Filter</button>
+    </form>
+    {list.isPending ? <p role="status">Loading support queue…</p> : list.data.items.length === 0 ? <p>No cases match the current queue filters.</p> : <div className="support-case-list">{list.data.items.map((row) => <button className="portal-card support-case-row support-case-button" key={row.id} onClick={() => setSelected(row.id)}><div><strong>{row.reference}</strong><span className="shipping-tag">{labels[row.status]}</span><span className="shipping-tag">{labels[row.priority]}</span></div><h3>{row.subject}</h3><p>{row.tenant.name} · {row.category} · Updated {date.format(new Date(row.updatedAt))}</p></button>)}</div>}
+  </section></div>;
+}
+
+function AdminSupportDetail({ caseId, canManage, onBack }: { caseId: string; canManage: boolean; onBack: () => void }) {
+  const client = useQueryClient();
+  const row = useQuery({ queryKey: ["platform-support", caseId], queryFn: ({ signal }) => platformSupportApi.get(caseId, signal), gcTime: 0 });
+  const staff = useQuery({ queryKey: ["platform-access", "users"], queryFn: ({ signal }) => platformAccessApi.users(signal), gcTime: 0 });
+  const [body, setBody] = useState(""); const [note, setNote] = useState(""); const [resolution, setResolution] = useState(""); const [closure, setClosure] = useState("");
+  const reply = useMutation({ mutationFn: () => platformSupportApi.reply(caseId, { body, expectedRevision: row.data?.revision ?? 0 }), onSuccess: () => { setBody(""); void client.invalidateQueries({ queryKey: ["platform-support", caseId] }); } });
+  const internal = useMutation({ mutationFn: () => platformSupportApi.note(caseId, note), onSuccess: () => { setNote(""); void client.invalidateQueries({ queryKey: ["platform-support", caseId] }); } });
+  const update = useMutation({ mutationFn: (input: { status?: typeof supportStatuses[number]; priority?: typeof supportPriorities[number]; severity?: typeof supportSeverities[number] }) => platformSupportApi.manage(caseId, { ...input, resolutionSummary: resolution || undefined, closureReason: closure || undefined, expectedRevision: row.data?.revision ?? 0 }), onSuccess: () => { setResolution(""); setClosure(""); void client.invalidateQueries({ queryKey: ["platform-support", caseId] }); } });
+  const assign = useMutation({ mutationFn: (assignedToId: string | null) => platformSupportApi.assign(caseId, assignedToId, row.data?.revision ?? 0), onSuccess: () => { void client.invalidateQueries({ queryKey: ["platform-support", caseId] }); } });
+  if (row.error) return <Failure error={row.error} retry={() => { void row.refetch(); }} />;
+  if (row.isPending) return <p role="status">Loading support case…</p>;
+  const item = row.data;
+  return <div className="support-space"><button className="onboarding-link support-back-button" onClick={onBack}>Back to queue</button>
+    <section className="portal-card"><div className="portal-section-heading"><div><p className="eyebrow">{item.reference} · {item.tenant.name}</p><h2>{item.subject}</h2><p>{labels[item.status]} · {labels[item.priority]} · {labels[item.severity]} · {item.category}</p></div><span className="shipping-tag">Revision {item.revision}</span></div><p className="support-description">{item.description}</p><dl className="portal-details"><div><dt>Merchant</dt><dd>{item.creator.name} · {item.creator.email}</dd></div><div><dt>Assigned support</dt><dd>{item.assignee?.name ?? "Not assigned"}</dd></div>{item.relatedAwb && <div><dt>AWB</dt><dd>{item.relatedAwb}</dd></div>}</dl>
+      {canManage && <div className="support-controls"><label>Status<select value={item.status} onChange={(event) => update.mutate({ status: event.target.value as typeof supportStatuses[number] })}>{supportStatuses.map((value) => <option key={value} value={value}>{labels[value]}</option>)}</select></label><label>Priority<select value={item.priority} onChange={(event) => update.mutate({ priority: event.target.value as typeof supportPriorities[number] })}>{supportPriorities.map((value) => <option key={value} value={value}>{labels[value]}</option>)}</select></label><label>Severity<select value={item.severity} onChange={(event) => update.mutate({ severity: event.target.value as typeof supportSeverities[number] })}>{supportSeverities.map((value) => <option key={value} value={value}>{labels[value]}</option>)}</select></label><label>Assigned support<select value={item.assignedToId ?? ""} onChange={(event) => assign.mutate(event.target.value || null)}><option value="">Unassigned</option>{staff.data?.items.map((person) => person.platformRole && <option key={person.id} value={person.id}>{person.name} · {person.platformRole.role}</option>)}</select></label></div>}
+    </section>
+    {item.relatedOrderId || item.relatedShipmentId || item.relatedPaymentId || item.relatedInvoiceId || item.relatedSettlementId ? <section className="portal-card"><h3>Operational context</h3><p className="portal-muted">References are tenant-checked and read-only from support. Use the existing domain workspaces for authorized actions.</p><dl className="portal-details">{item.relatedOrderId && <div><dt>Order ID</dt><dd>{item.relatedOrderId}</dd></div>}{item.relatedShipmentId && <div><dt>Shipment ID</dt><dd>{item.relatedShipmentId}</dd></div>}{item.relatedPaymentId && <div><dt>Payment reference</dt><dd>{item.relatedPaymentId}</dd></div>}{item.relatedSettlementId && <div><dt>Settlement ID</dt><dd>{item.relatedSettlementId}</dd></div>}</dl></section> : null}
+    <section className="portal-card"><h3>Case timeline</h3><div className="support-thread">{item.events.map((event) => <article key={event.id} className="support-event"><strong>{event.action.toLowerCase().replaceAll("_", " ")}</strong><time>{date.format(new Date(event.createdAt))}</time></article>)}{item.messages.map((message) => <article key={message.id} className={`support-message ${message.visibility === "INTERNAL" ? "support-internal" : ""}`}><strong>{message.visibility === "INTERNAL" ? "Internal note" : message.author.name}</strong><time>{date.format(new Date(message.createdAt))}</time><p>{message.body}</p></article>)}</div>
+      <div className="support-actions"><form onSubmit={(event) => { event.preventDefault(); if (body.trim()) reply.mutate(); }}><label>Merchant-visible reply<textarea value={body} onChange={(event) => setBody(event.target.value)} rows={4} maxLength={10000} required /></label><button className="shipping-button" disabled={reply.isPending}>Send reply</button></form><form onSubmit={(event) => { event.preventDefault(); if (note.trim()) internal.mutate(); }}><label>Internal note<textarea value={note} onChange={(event) => setNote(event.target.value)} rows={4} maxLength={10000} required /></label><button className="shipping-button secondary" disabled={internal.isPending}>Add internal note</button></form></div>
+      {canManage && <div className="support-resolution"><label>Resolution summary (when resolving)<textarea value={resolution} onChange={(event) => setResolution(event.target.value)} maxLength={10000} /></label><label>Closure reason (when closing)<textarea value={closure} onChange={(event) => setClosure(event.target.value)} maxLength={300} /></label></div>}
+      {(reply.error || internal.error || update.error || assign.error) && <p className="portal-error" role="alert">{[reply.error, internal.error, update.error, assign.error].find(Boolean) instanceof ApiError ? ([reply.error, internal.error, update.error, assign.error].find(Boolean) as ApiError).message : "The support action failed."}</p>}
+    </section>
+  </div>;
+}

@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { shipmentsApi, type Availability, type Provider, type Quote } from "@/services/shipments-api";
+import { ordersApi } from "@/services/orders-api";
 import { errorMessage } from "../auth/forms";
 import { BillingRecords, label } from "../billing/Records";
 import { Card, date, Failure, Loading, More } from "../onboarding/common";
@@ -27,6 +28,12 @@ function ProviderOffer({ tenant, orderId, provider, onQuote }: { tenant: string;
   const result: Availability | undefined = service.data;
   return <li><strong>{provider.name}</strong>
     <span>{provider.availability === "CONFIGURED" ? provider.capabilities.map(label).join(", ") : "Unavailable for shipment operations"}</span>
+    {provider.availability !== "CONFIGURED" && <span>{
+      provider.unavailableReason === "UNVERIFIED_CONTRACT" ? "No verified integration for this environment." :
+      provider.unavailableReason === "PROVIDER_DISABLED" ? "This courier is disabled." :
+      provider.unavailableReason === "CREDENTIAL_UNAVAILABLE" ? "The assigned courier account is unavailable. Contact your administrator." :
+      "No verified capabilities are available."}</span>}
+    {provider.verificationNote && <span>{provider.verificationNote}</span>}
     {result && <div><strong>{result.available ? "Serviceable" : "Unavailable for this order"}</strong> <span>{date(result.checkedAt)}</span>
       {result.limitations.map((item) => <p key={item}>{item}</p>)}</div>}
     <div className="onboarding-controls">
@@ -46,6 +53,8 @@ export function BookShipment({ tenant }: { tenant: string }) {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [selected, select] = useState<string>();
   const command = useRef<{ payload: string; key: string }>(null);
+  const order = useQuery({ queryKey: ["businesses", "orders", tenant, orderId], gcTime: 0,
+    queryFn: ({ signal }) => ordersApi.detail(tenant, orderId, signal) });
   const providers = useInfiniteQuery({ queryKey: [...shippingKey(tenant), "providers"], gcTime: 0, initialPageParam: undefined as string | undefined,
     queryFn: ({ signal, pageParam }) => shipmentsApi.providers(tenant, signal, pageParam), getNextPageParam: (page) => page.nextCursor ?? undefined });
   const rows = providers.data?.pages.flatMap((page) => page.items) ?? [];
@@ -64,6 +73,18 @@ export function BookShipment({ tenant }: { tenant: string }) {
     const form = new FormData(event.currentTarget);
     booking.mutate({ providerId: String(form.get("provider")), serviceCode: String(form.get("service")) });
   }
+  if (order.isPending) return <Loading text="Checking the order…" />;
+  if (order.error) return <Failure failure={order.error} />;
+  const activeShipment = order.data.fulfillment.shipments.find((shipment) => shipment.active);
+  const activeBooking = order.data.fulfillment.booking;
+  if (activeShipment || activeBooking?.active) return <Card title="Existing fulfillment">
+    <p>This order already has {activeShipment ? "an active shipment" : "a booking in progress"}.</p>
+    {activeShipment ? <Link className="onboarding-link" to={`/app/shipments/${activeShipment.id}`}>View shipment</Link> :
+      activeBooking && <Link className="onboarding-link" to={operationPath(activeBooking.id)}>View existing booking</Link>}
+  </Card>;
+  if (!["CONFIRMED", "READY_TO_SHIP"].includes(order.data.state)) return <Card title="Order needs preparation">
+    <p>Confirm the order before choosing a courier.</p><Link className="onboarding-link" to={`/app/orders/${orderId}`}>Review order</Link>
+  </Card>;
   return <div className="onboarding-space">
     <Link className="onboarding-link" to="/app/create-shipment">Back to ready orders</Link>
     <Card title="Serviceability checker">
@@ -93,7 +114,7 @@ export function BookShipment({ tenant }: { tenant: string }) {
   </div>;
 }
 
-export function OperationDetail({ tenant }: { tenant: string }) {
+export function OperationDetail({ tenant, canReadLabels }: { tenant: string; canReadLabels: boolean }) {
   const { operationId = "" } = useParams();
   const query = useQuery({ queryKey: [...shippingKey(tenant), "operation", operationId],
     queryFn: ({ signal }) => shipmentsApi.operation(tenant, operationId, signal), gcTime: 0,
@@ -107,11 +128,19 @@ export function OperationDetail({ tenant }: { tenant: string }) {
       <p role="status"><strong>{label(operation.state)}</strong> · {operation.credential.assignment.provider.name}</p>
       {operation.state === "UNCERTAIN" && <p>The courier did not give a confirmed result. The request is held for reconciliation.</p>}
       {operation.state === "PENDING" && <p>The courier has accepted the request for processing.</p>}
+      {(operation.state === "UNCERTAIN" || operation.state === "PENDING") && <p>Keep this request open. Share request {operation.id} with support if the result remains unresolved.</p>}
+      {operation.state === "FAILED" && operation.kind === "BOOKING" && <p>This attempt is closed. Review the order and courier details before starting another booking.</p>}
+      {operation.code === "TRACKING_CONFLICT" && <p>The cancellation response conflicts with a terminal tracking update. The shipment status is unchanged pending review.</p>}
+      {operation.code === "SHIPMENT_PROGRESS_CHANGED" && <p>No courier request was sent because tracking showed the shipment had progressed.</p>}
       {operation.code && <p>{label(operation.code)}</p>}
       {operation.providerRef && <p>Courier reference {operation.providerRef}</p>}
       {operation.shipmentId && <Link to={`/app/shipments/${operation.shipmentId}`} className="onboarding-link">View shipment</Link>}
+      {operation.kind === "BOOKING" && operation.state === "CONFIRMED" && operation.shipmentId && canReadLabels &&
+        <Link to={`/app/labels?shipment=${operation.shipmentId}`} className="onboarding-link">Open shipping labels</Link>}
+      <Link to={`/app/orders/${operation.orderId}`} className="onboarding-link">Back to order</Link>
     </Card>
     {!!operation.events?.length && <Card title="Operation history"><ul className="onboarding-list">{operation.events.map((event, index) =>
-      <li key={`${event.createdAt}-${index}`}><strong>{label(event.state)}</strong><span>{date(event.createdAt)}</span></li>)}</ul></Card>}
+      <li key={`${event.createdAt}-${index}`}><strong>{label(event.state)}</strong><span>{date(event.createdAt)}</span>
+        {event.code && <span>{label(event.code)}</span>}</li>)}</ul></Card>}
   </div>;
 }

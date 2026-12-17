@@ -1,6 +1,6 @@
 # Courier adapters and onboarding
 
-The [Phase 8 report](phase-reports/phase-8.md) records the implemented shipment workflow, current provider verification and public capability matrix.
+The [Phase 8 report](phase-reports/phase-8.md) records the shared shipment workflow. The [Phase 15 report](phase-reports/phase-15.md) records the current provider evidence, exact contract test coverage and activation blockers.
 
 Public documentation survey on 18 November 2026. Listed capabilities describe public evidence. Account permissions, commercial terms, credentials and sandbox behavior still need verification. A capability is enabled only for the tested environment, contract, provider, service and credential scope.
 

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Prisma, TrackingSync } from "../../generated/prisma/client.js";
 import type { TrackingSource, TrackingStatus } from "../../generated/prisma/enums.js";
 import type { ProviderAdapter, Secrets } from "../shipments/providers.js";
+import { terminalTracking } from "../shipments/lifecycle.js";
 
 export const eventLimit = 100;
 export const webhookLimit = 32 * 1024;
@@ -27,7 +28,7 @@ const ranks = {
   OUT_FOR_DELIVERY: 5, DELIVERY_ATTEMPTED: 5, RTO_INITIATED: 6, RTO_IN_TRANSIT: 7,
   DELIVERED: 8, RTO_DELIVERED: 8,
 } satisfies Record<TrackingStatus, number>;
-export const terminal = (status?: TrackingStatus) => status === "DELIVERED" || status === "RTO_DELIVERED";
+export const terminal = terminalTracking;
 export const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 
 function safeText(value: string | undefined, secrets: Secrets, maskNumbers = true) {
@@ -80,7 +81,7 @@ export async function reconcile(tx: Prisma.TransactionClient, binding: Binding, 
     fingerprint: sha(JSON.stringify([payload.code, occurredAt, payload.providerDate, payload.description, payload.location])),
   }));
   const { count } = records.length ? await tx.trackingEvent.createMany({ data: records, skipDuplicates: true }) : { count: 0 };
-  const scope = { ...binding, occurredAt: { not: null } };
+  const scope = { ...binding, occurredAt: { lte: new Date() } };
   const order = [{ occurredAt: "desc" }, { fingerprint: "asc" }] as const;
   const milestone = await tx.trackingEvent.findFirst({ where: { ...scope, rank: { gt: 0 } },
     orderBy: [{ rank: "desc" }, ...order], select: { status: true, occurredAt: true, rank: true } });

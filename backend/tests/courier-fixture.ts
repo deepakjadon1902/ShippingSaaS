@@ -16,7 +16,7 @@ const fixtureStatuses: Record<string, TrackingStatus> = {
   HOLD: "EXCEPTION", RETURN: "RTO_INITIATED", BACK: "RTO_DELIVERED",
 };
 export function createCourierFixture(codes: readonly string[] = browserCodes, tracked: readonly string[] = []) {
-  const counts = { booking: 0, lookup: 0, tracking: 0 };
+  const counts = { booking: 0, lookup: 0, tracking: 0, pickup: 0, cancellation: 0 };
   const recovery = new Map<string, { awb: string; reference: string }>();
   const tracking = new Map<string, unknown>();
   const vault = new CredentialVault("fixture", createHash("sha256").update("Deterministic loopback vault").digest());
@@ -31,6 +31,9 @@ export function createCourierFixture(codes: readonly string[] = browserCodes, tr
     },
     async book(input, context) {
       counts.booking++;
+      if (input.snapshot.merchantNumber.includes("FIXTURE-REJECTED")) return { state: "FAILED", code: "REJECTED" };
+      if (input.snapshot.merchantNumber.includes("FIXTURE-AMBIGUOUS")) return { state: "FAILED", code: "TIMEOUT" };
+      if (input.snapshot.merchantNumber.includes("FIXTURE-PENDING")) return { state: "PENDING", reference: `fixture-${context.reference}` };
       if (code.includes("timeout") || input.snapshot.merchantNumber.includes("TIMEOUT")) {
         return new Promise((_resolve, reject) => context.signal.addEventListener("abort", () => reject(new ProviderFault("TIMEOUT")), { once: true }));
       }
@@ -43,8 +46,8 @@ export function createCourierFixture(codes: readonly string[] = browserCodes, tr
       const record = recovery.get(lookup.reference);
       return record ? { state: "CONFIRMED", ...record } : { state: "UNCERTAIN", code: "OPERATOR_REVIEW" };
     },
-    async pickup() { return { state: "CONFIRMED", reference: "fixture-pickup" }; },
-    async cancel() { return { state: "CONFIRMED", reference: "fixture-cancellation" }; },
+    async pickup() { counts.pickup++; return { state: "CONFIRMED", reference: "fixture-pickup" }; },
+    async cancel() { counts.cancellation++; return { state: "CONFIRMED", reference: "fixture-cancellation" }; },
     async health() { return true; },
     ...(tracked.includes(code) && {
       trackingPollsPerMinute: 5,
@@ -64,7 +67,7 @@ export function createCourierFixture(codes: readonly string[] = browserCodes, tr
       parseTrackingWebhook: (bytes) => JSON.parse(Buffer.from(bytes).toString("utf8")) as unknown,
     }),
   }));
-  const runtime: CourierRuntime = { registry: new ProviderRegistry(adapters), vault, environment: "SANDBOX", timeoutMs: 80 };
+  const runtime: CourierRuntime = { registry: ProviderRegistry.forFixtures(adapters), vault, environment: "SANDBOX", timeoutMs: 80 };
   return { runtime, vault, counts, recovery, tracking };
 }
 
@@ -119,6 +122,13 @@ export async function cleanupCourier(db: PrismaClient, ids: string[], providerCo
     { kind: "COURIER_QUOTE", subjectId: { in: quotes.map(({ id }) => id) } }, { kind: "COURIER_HEALTH", subjectId: { in: credentials.map(({ id }) => id) } }] } });
   await db.courierOperationEvent.deleteMany({ where: { tenantId } });
   await db.courierOperation.deleteMany({ where: { tenantId } });
+  await db.financialException.deleteMany({ where: { tenantId } });
+  await db.financialLedgerEntry.deleteMany({ where: { tenantId, kind: "REVERSAL" } });
+  await db.financialLedgerEntry.deleteMany({ where: { tenantId } });
+  await db.courierRemittance.deleteMany({ where: { tenantId } });
+  await db.settlementImportRow.deleteMany({ where: { tenantId } });
+  await db.settlementImport.deleteMany({ where: { tenantId } });
+  await db.codSettlement.deleteMany({ where: { tenantId } });
   await db.shipmentItem.deleteMany({ where: { tenantId } });
   await db.shipment.deleteMany({ where: { tenantId } });
   await db.courierQuote.deleteMany({ where: { tenantId } });

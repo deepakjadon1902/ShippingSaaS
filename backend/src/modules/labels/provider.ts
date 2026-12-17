@@ -4,7 +4,9 @@ import { BlockList, isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { z } from "zod";
 import { ApiError } from "../../middleware/errors.js";
-import { callProvider, type ProviderAdapter, type Secrets, type TrackingReference } from "../shipments/providers.js";
+import type { CourierRuntime } from "../shipments/credentials.js";
+import type { ProviderAdapter, Secrets, TrackingReference } from "../shipments/providers.js";
+import { courierCall } from "../shipments/telemetry.js";
 import type { CourierEnvironment } from "../../generated/prisma/enums.js";
 import { labelMediaType, maxLabelBytes } from "./storage.js";
 
@@ -76,8 +78,8 @@ const artifact = z.discriminatedUnion("source", [
 ]);
 
 export async function getOfficialLabel(adapter: ProviderAdapter, operation: LabelProviderOperation, subject: TrackingReference,
-  secrets: Secrets, environment: CourierEnvironment, reference: string, timeout: number) {
-  return callProvider(async (signal) => {
+  secrets: Secrets, environment: CourierEnvironment, reference: string, runtime: CourierRuntime) {
+  return courierCall(runtime, adapter, operation === "LOOKUP" ? "LABEL_LOOKUP" : "LABEL_RETRIEVAL", reference, async (signal) => {
     const method = operation === "LOOKUP" ? adapter.findLabel : adapter.label;
     if (!method) throw invalidResponse();
     const result = artifact.safeParse(await method.call(adapter, subject, { secrets, environment, signal, reference, requestId: reference }));
@@ -90,5 +92,5 @@ export async function getOfficialLabel(adapter: ProviderAdapter, operation: Labe
       !Object.values(secrets).some((secret) => value.toLowerCase().includes(secret.toLowerCase())) ? value : undefined;
     return { bytes, expiresAt, originalFilename: clean(output.filename), providerLabelRef: clean(output.providerLabelRef),
       metadata: { adapterVersion: adapter.version, source: output.source } };
-  }, timeout);
+  });
 }

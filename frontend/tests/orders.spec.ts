@@ -37,6 +37,7 @@ async function activeBusiness(page: Page, id: string) {
   await page.getByText("Create a business", { exact: true }).click();
   await page.getByLabel("Business name", { exact: true }).fill(name);
   await page.getByRole("button", { name: "Create business", exact: true }).click();
+  await expect(page.getByRole("button", { name: `Select ${name}` })).toBeVisible();
   const tenant = await selectBusiness(page, name);
   await fixture("legacy-active", id, tenant);
   return { tenant, name };

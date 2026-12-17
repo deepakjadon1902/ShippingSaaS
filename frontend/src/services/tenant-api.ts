@@ -5,9 +5,12 @@ import { api } from "./browser-api";
 export const roles = z.enum(["OWNER", "MANAGER", "OPERATOR", "VIEWER"]);
 const tenant = z.object({ id: z.uuid(), name: z.string(), status: z.enum(["PENDING", "ACTIVE", "SUSPENDED", "ARCHIVED"]) });
 const profile = tenant.extend({
-  contactEmail: z.string().nullable(), contactPhone: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
+  legalName: z.string().nullable(), contactEmail: z.string().nullable(), contactPhone: z.string().nullable(), addressLine1: z.string().nullable(),
+  addressLine2: z.string().nullable(), city: z.string().nullable(), region: z.string().nullable(), postalCode: z.string().nullable(),
+  country: z.string().nullable(), website: z.string().nullable(), description: z.string().nullable(), taxId: z.string().nullable(),
+  createdAt: z.string(), updatedAt: z.string(),
 });
-const context = z.object({ tenant: profile, role: roles, permissions: z.array(z.string()), assignableRoles: z.array(roles) });
+const context = z.object({ tenant: profile, userId: z.uuid(), role: roles, permissions: z.array(z.string()), assignableRoles: z.array(roles) });
 const entry = z.object({ tenant, role: roles });
 const member = z.object({
   userId: z.uuid(), role: roles, status: z.enum(["ACTIVE", "SUSPENDED", "REMOVED"]),
@@ -18,11 +21,14 @@ const invitation = z.object({
   status: z.enum(["PENDING", "EXPIRED", "REVOKED", "ACCEPTED"]),
 });
 const invited = z.object({ invitation, token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
+const audit = z.object({ id: z.uuid(), action: z.string(), actorId: z.uuid().nullable(), requestId: z.uuid(), detail: z.unknown().nullable(), createdAt: z.string(), actor: z.object({ name: z.string(), email: z.string() }).nullable() });
 
 export type TenantContext = z.infer<typeof context>;
 export type TenantRole = z.infer<typeof roles>;
 export type TeamMember = z.infer<typeof member>;
-export type BusinessInput = { name: string; contactEmail?: string | null; contactPhone?: string | null };
+export type BusinessInput = { name?: string; legalName?: string | null; contactEmail?: string | null; contactPhone?: string | null;
+  addressLine1?: string | null; addressLine2?: string | null; city?: string | null; region?: string | null; postalCode?: string | null;
+  country?: string | null; website?: string | null; description?: string | null; taxId?: string | null };
 const businessPath = (id: string) => `/tenants/${encodeURIComponent(id)}`;
 const memberPath = (id: string, userId: string) => `${businessPath(id)}/members/${encodeURIComponent(userId)}`;
 
@@ -43,6 +49,7 @@ export const tenantApi = {
   changeMember: (id: string, userId: string, data: { role?: TenantRole; status?: "ACTIVE" | "SUSPENDED" }) =>
     sessionMutation(memberPath(id, userId), member, "PATCH", data),
   removeMember: (id: string, userId: string) => sessionMutation(memberPath(id, userId), z.void(), "DELETE"),
+  audit: (id: string, signal: AbortSignal, cursor?: string) => listing(`${businessPath(id)}/audit`, audit, signal, cursor),
   invitations: (id: string, signal: AbortSignal, cursor?: string) =>
     listing(`${businessPath(id)}/invitations`, invitation, signal, cursor),
   invite: (id: string, data: { email: string; role: TenantRole }) =>

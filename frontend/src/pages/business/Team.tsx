@@ -7,6 +7,12 @@ import { Allowed, BusinessError, detailQuery, Panel, roleNames, selectStyle } fr
 
 const memberStatus = { ACTIVE: "Active", SUSPENDED: "Suspended", REMOVED: "Removed" };
 const inviteStatus = { PENDING: "Pending", ACCEPTED: "Accepted", REVOKED: "Revoked", EXPIRED: "Expired" };
+const permissionHelp = [
+  ["Owner", "Full business and team control. Ownership cannot be removed or self-demoted."],
+  ["Manager", "Can manage eligible operator/viewer access and business settings."],
+  ["Operator", "Can perform assigned operational work without team administration."],
+  ["Viewer", "Read-only access to the business areas granted to the role."],
+] as const;
 
 function MemberActions({ row, context, refresh }: { row: TeamMember; context: TenantContext; refresh: () => Promise<void> }) {
   const [role, setRole] = useState(row.role);
@@ -23,7 +29,7 @@ function MemberActions({ row, context, refresh }: { row: TeamMember; context: Te
     onSettled: refresh,
   });
   const busy = change.isPending || remove.isPending;
-  if (!context.assignableRoles.includes(row.role)) return null;
+  if (!context.assignableRoles.includes(row.role) || (row.userId === context.userId && row.role === "OWNER")) return null;
   return <div className="mt-3 space-y-2">
     <Allowed context={context} permission="members.update">
       <div className="flex flex-wrap items-end gap-2">
@@ -60,7 +66,13 @@ export function Team({ context }: { context: TenantContext }) {
     queryFn: ({ signal, pageParam }) => tenantApi.members(id, signal, pageParam),
     getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0, refetchOnWindowFocus: true,
   });
+  const history = useInfiniteQuery({
+    queryKey: [...detailQuery(id), "audit"], enabled: context.permissions.includes("audit.read"), initialPageParam: undefined as string | undefined,
+    queryFn: ({ signal, pageParam }) => tenantApi.audit(id, signal, pageParam), getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0,
+  });
+  const auditRows = history.data?.pages.flatMap((page) => page.items) ?? [];
   return <Panel title="Team members">
+    <div className="mb-4 rounded-lg border border-slate-700 bg-slate-900/40 p-3"><h3 className="font-semibold">Role access</h3><ul className="mt-2 space-y-1 text-sm text-slate-300">{permissionHelp.map(([role, description]) => <li key={role}><strong className="text-white">{role}:</strong> {description}</li>)}</ul></div>
     {team.error ? <BusinessError error={team.error} onRetry={() => { void team.refetch(); }} /> : team.isPending
       ? <Notice>Loading team members…</Notice> : <ul className="divide-y divide-slate-700">
         {team.data.pages.flatMap((page) => page.items).map((member) => <li key={member.userId} className="py-3">
@@ -73,6 +85,7 @@ export function Team({ context }: { context: TenantContext }) {
       </ul>}
     {team.hasNextPage && <Button variant="outline" disabled={team.isFetchingNextPage}
       onClick={() => { void team.fetchNextPage(); }}>Load more members</Button>}
+    {context.permissions.includes("audit.read") && <div className="mt-6 border-t border-slate-700 pt-4"><h3 className="font-semibold">Access history</h3>{history.error ? <BusinessError error={history.error} onRetry={() => { void history.refetch(); }} /> : history.isPending ? <Notice>Loading access historyâ€¦</Notice> : auditRows.length === 0 ? <p className="mt-2 text-sm text-slate-300">No access changes have been recorded.</p> : <ul className="mt-2 divide-y divide-slate-700">{auditRows.map((row) => <li key={row.id} className="py-2 text-sm"><strong>{row.action.replaceAll("_", " ").toLowerCase()}</strong><span className="ml-2 text-slate-400">{row.actor?.name ?? "System"} Â· {new Date(row.createdAt).toLocaleString()}</span></li>)}</ul>}{history.hasNextPage && <Button variant="outline" disabled={history.isFetchingNextPage} onClick={() => { void history.fetchNextPage(); }}>Load more history</Button>}</div>}
   </Panel>;
 }
 

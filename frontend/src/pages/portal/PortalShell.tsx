@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { ApiError } from "@/services/api-client";
 import { authApi, type AccountIdentity } from "@/services/auth-api";
+import { clearSessionCache } from "@/services/session-cache";
 import { errorMessage } from "../auth/forms";
 import { Brand } from "../marketing/PublicSite";
 import type { PortalPage } from "./navigation";
@@ -35,8 +36,7 @@ export function PortalShell({ account, identity, admin, pages, selected, control
   const navigate = useNavigate();
   const cache = useQueryClient();
   const leave = async () => {
-    await cache.cancelQueries();
-    cache.clear();
+    await clearSessionCache(cache);
     void navigate("/login", { replace: true });
   };
   const logout = useMutation({ mutationFn: authApi.logout, onSuccess: leave,

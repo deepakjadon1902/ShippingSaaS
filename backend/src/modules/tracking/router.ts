@@ -4,13 +4,14 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { ApiError } from "../../middleware/errors.js";
 import { validate } from "../auth/validation.js";
 import { auditPlatform } from "../onboarding/history.js";
-import type { CourierRuntime } from "../shipments/credentials.js";
+import { type CourierRuntime, verifyCapability } from "../shipments/credentials.js";
+import { pickupOperations, shipmentStage } from "../shipments/lifecycle.js";
 import { actor, empty, id, pagination } from "../tenancy/http.js";
 import { missing, type PlatformPermission } from "../tenancy/permissions.js";
 import { authorizePlatformWrite } from "../tenancy/platform-access.js";
 import { auditTenant, lockTenant, pageOf, tenantPaidAccess, type TenantScope } from "../tenancy/scope.js";
 import { reconcile, terminal, trackBinding } from "./events.js";
-import { findShipment, queuePoll, retryableTrackingError, shipmentTracking, staleAfter, trackingAvailability, trackingJobKinds, verified,
+import { findShipment, queuePoll, retryableTrackingError, shipmentTracking, staleAfter, trackingAvailability, trackingJobKinds,
   type TrackableShipment } from "./sync.js";
 
 const tenant = (req: Request) => validate(id, req.params.tenantId);
@@ -21,18 +22,26 @@ const jobPage = pagination.extend({ filter: z.enum(["pending", "failed", "dead"]
 const eventSelect = { id: true, status: true, code: true, description: true, location: true,
   occurredAt: true, providerDate: true, ingestedAt: true } satisfies Prisma.TrackingEventSelect;
 
-function trackingView(row: TrackableShipment, runtime: CourierRuntime, paidAccess: boolean) {
+async function scheduledPickups(tx: Prisma.TransactionClient, tenantId: string, rows: TrackableShipment[]) {
+  const ids = rows.filter((row) => shipmentStage(row.state, row.tracking?.status) === "BOOKED").map((row) => row.id);
+  if (!ids.length) return new Set<string | null>();
+  const pickups = await tx.courierOperation.groupBy({ by: ["shipmentId"], where: { tenantId, shipmentId: { in: ids }, ...pickupOperations } });
+  return new Set(pickups.map((pickup) => pickup.shipmentId));
+}
+
+function trackingView(row: TrackableShipment, runtime: CourierRuntime, paidAccess: boolean, pickupScheduled: boolean) {
   const sync = row.tracking;
   const availability = trackingAvailability(runtime, row);
-  const status = sync?.status ?? "BOOKED";
-  const stopped = terminal(status) && sync?.lastSuccessAt;
+  const status = shipmentStage(row.state, sync?.status, pickupScheduled);
+  const stopped = terminal(sync?.status) && sync?.lastSuccessAt;
   const state = row.state === "CANCELLED" || !paidAccess ? "UNAVAILABLE" : stopped ? sync.state : availability.reason ?? sync?.state ?? "PENDING";
   return {
     id: row.id, awb: row.awb, providerRef: row.providerRef, provider: row.provider.name, bookingState: row.state, status,
-    statusAt: sync?.statusAt ?? null, lastSuccessAt: sync?.lastSuccessAt ?? null, lastAttemptAt: sync?.lastAttemptAt ?? null,
+    statusAt: row.state === "CANCELLED" ? row.cancelledAt : status === sync?.status ? sync.statusAt : null,
+    lastSuccessAt: sync?.lastSuccessAt ?? null, lastAttemptAt: sync?.lastAttemptAt ?? null,
     newEvents: sync?.newEvents ?? 0, state, temporaryFailure: retryableTrackingError(sync?.lastError ?? null),
     stale: !stopped && !availability.reason && paidAccess && Date.now() - (sync?.lastSuccessAt ?? row.bookedAt).valueOf() >= staleAfter,
-    canRefresh: paidAccess && availability.polling && !terminal(status),
+    canRefresh: paidAccess && availability.polling && !terminal(sync?.status),
   };
 }
 
@@ -44,7 +53,8 @@ export function mountTracking(router: Router, scope: TenantScope, runtime: Couri
       const rows = await tx.shipment.findMany({ where: { tenantId, ...(cursor && { id: { lt: cursor } }) },
         select: shipmentTracking, orderBy: { id: "desc" }, take: limit + 1 });
       const access = await tenantPaidAccess(tx, tenantId);
-      return pageOf(rows.map((row) => trackingView(row, runtime, access)), limit, (row) => row.id);
+      const pickups = await scheduledPickups(tx, tenantId, rows);
+      return pageOf(rows.map((row) => trackingView(row, runtime, access, pickups.has(row.id))), limit, (row) => row.id);
     });
     res.json({ data });
   });
@@ -55,7 +65,8 @@ export function mountTracking(router: Router, scope: TenantScope, runtime: Couri
     const data = await scope.read(actor(res), tenantId, "tracking.read", async (tx) => {
       const row = await findShipment(tx, shipmentId, tenantId);
       if (!row) throw missing();
-      return trackingView(row, runtime, await tenantPaidAccess(tx, tenantId));
+      const pickups = await scheduledPickups(tx, tenantId, [row]);
+      return trackingView(row, runtime, await tenantPaidAccess(tx, tenantId), pickups.has(row.id));
     });
     res.json({ data });
   });
@@ -72,7 +83,9 @@ export function mountTracking(router: Router, scope: TenantScope, runtime: Couri
         ...(boundary && { OR: [{ occurredAt: boundary.occurredAt, id: { lt: boundary.id } },
           ...(boundary.occurredAt ? [{ occurredAt: { lt: boundary.occurredAt } }, { occurredAt: null }] : [])] }),
       }, orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: limit + 1, select: eventSelect });
-      return pageOf(rows, limit, (row) => row.id);
+      const now = Date.now();
+      return pageOf(rows.map((row) => ({ ...row, futureDated: row.occurredAt !== null && row.occurredAt.valueOf() > now })),
+        limit, (row) => row.id);
     });
     res.json({ data });
   });
@@ -117,10 +130,8 @@ export function mountTrackingAdmin(router: Router, scope: TenantScope, requirePe
       failed: jobs.filter((job) => job.state !== "DEAD" && job.lastError).reduce((sum, job) => sum + job._count, 0),
       dead: jobs.filter((job) => job.state === "DEAD").reduce((sum, job) => sum + job._count, 0),
       providers: providers.map((provider) => {
-        const adapter = runtime.registry.get(provider.code, runtime.environment);
-        const polling = !!(adapter?.tracking && adapter.normalizeTrackingStatus && verified(provider.capabilities, "TRACKING"));
-        const webhooks = !!(adapter?.verifyWebhook && adapter.parseTrackingWebhook && adapter.normalizeTrackingStatus &&
-          verified(provider.capabilities, "WEBHOOKS"));
+        const polling = !!verifyCapability(runtime, provider.code, provider.capabilities, "TRACKING");
+        const webhooks = !!verifyCapability(runtime, provider.code, provider.capabilities, "WEBHOOKS");
         const outcomes = attempts.filter((attempt) => attempt.providerId === provider.id);
         return { id: provider.id, name: provider.name, code: provider.code, polling, webhooks,
           state: polling || webhooks ? provider.enabled && runtime.vault ? "VERIFIED" : "UNAVAILABLE" : "UNVERIFIED",

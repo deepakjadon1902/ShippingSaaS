@@ -1,11 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import type { Logger } from "pino";
 import type { AppConfig } from "../../config/env.js";
 import { ConfigurationError } from "../../config/env.js";
 import type { CourierCredential, Prisma } from "../../generated/prisma/client.js";
 import type { CourierCapabilityKind, CourierEnvironment } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import { missing } from "../tenancy/permissions.js";
-import { capabilityMethods, secrets, type ProviderAdapter, type ProviderRegistry, type Secrets } from "./providers.js";
+import { secrets, type ProviderAdapter, type ProviderRegistry, type Secrets } from "./providers.js";
 
 type Binding = Pick<CourierCredential, "id" | "tenantId" | "providerId" | "environment">;
 const aad = (scope: Binding) => Buffer.from(JSON.stringify([scope.id, scope.tenantId, scope.providerId, scope.environment]));
@@ -56,10 +57,10 @@ export function courierVault(env: NodeJS.ProcessEnv) {
 }
 
 export type CourierRuntime = {
-  registry: ProviderRegistry; environment: CourierEnvironment; vault?: CredentialVault; timeoutMs: number;
+  registry: ProviderRegistry; environment: CourierEnvironment; vault?: CredentialVault; timeoutMs: number; logger?: Pick<Logger, "info">;
 };
-export function courierRuntime(registry: ProviderRegistry, env: AppConfig["environment"], source: NodeJS.ProcessEnv = {}): CourierRuntime {
-  return { registry, environment: env === "production" ? "LIVE" : "SANDBOX", vault: courierVault(source), timeoutMs: 7000 };
+export function courierRuntime(registry: ProviderRegistry, env: AppConfig["environment"], source: NodeJS.ProcessEnv = {}, logger?: CourierRuntime["logger"]): CourierRuntime {
+  return { registry, environment: env === "production" ? "LIVE" : "SANDBOX", vault: courierVault(source), timeoutMs: 7000, logger };
 }
 export const credentialSlot = (tenant: string, provider: string, env: CourierEnvironment) => `${tenant}:${provider}:${env}`;
 
@@ -78,11 +79,18 @@ export function unlock(runtime: CourierRuntime, adapter: ProviderAdapter, creden
   throw badCredential();
 }
 
+type CapabilityProof = { kind: CourierCapabilityKind; enabled: boolean; reference: string; verifiedAt: Date };
+
+export function verifyCapability(runtime: CourierRuntime, code: string, rows: readonly CapabilityProof[], kind: CourierCapabilityKind) {
+  const adapter = runtime.registry.get(code, runtime.environment);
+  if (adapter && runtime.registry.allows(adapter, kind) && rows.some((row) =>
+    row.kind === kind && row.enabled && row.reference.trim() && row.verifiedAt <= new Date())) return adapter;
+}
+
 export async function capability(db: Prisma.TransactionClient, runtime: CourierRuntime, tenantId: string, providerId: string, kind: CourierCapabilityKind) {
   const provider = await assignedProvider(db, tenantId, providerId);
-  const proof = provider.capabilities.find((record) => record.kind === kind && record.enabled && record.reference.trim() && record.verifiedAt <= new Date());
-  const adapter = runtime.registry.get(provider.code, runtime.environment);
-  if (!proof || !adapter?.[capabilityMethods[kind]] || (provider.code === "trackcourier" && kind !== "TRACKING")) throw unsupported();
+  const adapter = verifyCapability(runtime, provider.code, provider.capabilities, kind);
+  if (!adapter) throw unsupported();
   const credential = await db.courierCredential.findUnique({ where: { activeSlot: credentialSlot(tenantId, providerId, runtime.environment) } });
   if (!credential || credential.tenantId !== tenantId || credential.providerId !== providerId) throw badCredential();
   return { provider, adapter, credential, secrets: unlock(runtime, adapter, credential) };

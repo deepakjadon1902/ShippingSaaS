@@ -7,11 +7,18 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && tsx scripts/prerender.tsx",
+    "build:staging": "tsc --noEmit && vite build --mode staging --outDir dist-staging && tsx scripts/prerender.tsx dist-staging --noindex",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test tests/*.test.ts tests/*.test.tsx",
     "test:browser": "playwright test"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.0",
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.10"
+    }
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",

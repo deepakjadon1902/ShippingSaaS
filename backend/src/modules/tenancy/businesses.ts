@@ -2,6 +2,8 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { ApiError } from "../../middleware/errors.js";
 import { lockUser } from "../auth/persistence.js";
 import { recordOnboarding } from "../onboarding/history.js";
+import { updateBusinessProfile } from "../settings/service.js";
+import type { BusinessProfileInput } from "../settings/validation.js";
 import { changeStatus } from "./lifecycle.js";
 import { auditTenant, pageOf, profileSelect, summarySelect, type PageQuery, type TenantActor, type TenantScope } from "./scope.js";
 
@@ -38,12 +40,16 @@ export class Businesses {
     return pageOf(memberships, limit, (row) => row.tenant.id);
   }
 
-  update(actor: TenantActor, id: string, input: Partial<BusinessInput>) {
+  update(actor: TenantActor, id: string, input: BusinessProfileInput) {
     return this.scope.write(actor, id, "tenant.update", async (db) => {
-      const result = await db.tenant.update({ where: { id }, data: input, select: profileSelect });
-      await auditTenant(db, actor, id, "TENANT_UPDATED", { fields: Object.keys(input) });
-      return result;
+      return updateBusinessProfile(db, actor, id, await this.scopeRole(db, actor, id), input);
     });
+  }
+
+  private async scopeRole(db: Prisma.TransactionClient, actor: TenantActor, tenantId: string) {
+    const membership = await db.tenantMembership.findUnique({ where: { tenantId_userId: { tenantId, userId: actor.userId } }, select: { role: true } });
+    if (!membership) throw new ApiError(404, "TENANT_RESOURCE_NOT_FOUND", "This business resource was not found.");
+    return membership.role;
   }
 
   archive(actor: TenantActor, id: string) {

@@ -6,6 +6,7 @@ import { newToken, tokenHash } from "../auth/security.js";
 import { canManageRole, checkPermission, effectivePermissions, forbidden, missing, selectableTenant,
   type TenantPermission } from "./permissions.js";
 import { auditTenant, lockTenant, pageOf, type PageQuery, type TenantActor, type TenantScope } from "./scope.js";
+import { emitNotification } from "../notifications/service.js";
 
 const invitationSelect = {
   id: true, email: true, role: true, status: true, expiresAt: true, updatedAt: true,
@@ -25,7 +26,7 @@ const memberSelect = {
 
 const invalidInvitation = () => new ApiError(400, "INVALID_INVITATION", "This invitation is invalid, expired or unavailable.");
 
-export interface MemberChanges { role?: TenantRole; status?: Exclude<MembershipStatus, "REMOVED"> }
+export interface MemberChanges { role?: TenantRole; status?: Exclude<MembershipStatus, "REMOVED">; reason?: string }
 
 export class Team {
   constructor(private readonly scope: TenantScope) {}
@@ -44,18 +45,22 @@ export class Team {
     return this.writeMember(actor, tenantId, target, "members.update", input);
   }
 
-  remove(actor: TenantActor, tenantId: string, target: string) {
-    return this.writeMember(actor, tenantId, target, "members.remove", { status: "REMOVED" });
+  remove(actor: TenantActor, tenantId: string, target: string, reason?: string) {
+    return this.writeMember(actor, tenantId, target, "members.remove", { status: "REMOVED", reason });
   }
 
   private writeMember(actor: TenantActor, tenantId: string, target: string,
-    permission: TenantPermission, input: { role?: TenantRole; status?: MembershipStatus }) {
+    permission: TenantPermission, input: { role?: TenantRole; status?: MembershipStatus; reason?: string }) {
     return this.scope.write(actor, tenantId, permission, async (db, scope) => {
       const key = { tenantId_userId: { tenantId, userId: target } };
       const member = await db.tenantMembership.findUnique({ where: key });
       if (!member || member.status === "REMOVED") throw missing();
       const role = input.role ?? member.role;
       const status = input.status ?? member.status;
+      const reason = "reason" in input && typeof input.reason === "string" ? input.reason : undefined;
+      if (target === actor.userId && member.role === "OWNER" && (role !== member.role || status !== member.status)) {
+        throw new ApiError(409, "OWNER_SELF_CHANGE", "An owner must use an explicit ownership transfer before changing their own access.");
+      }
       if (!canManageRole(scope.role, member.role) || !canManageRole(scope.role, role)) throw forbidden();
       if (role === "OWNER" && role !== member.role && status !== "ACTIVE") {
         throw new ApiError(409, "OWNER_MUST_BE_ACTIVE", "Activate this member before granting ownership.");
@@ -73,6 +78,8 @@ export class Team {
       }
       await auditTenant(db, actor, tenantId, status === "REMOVED" ? "MEMBER_REMOVED" : "MEMBER_CHANGED", {
         userId: target, previousRole: member.role, previousStatus: member.status, role, status,
+        change: status !== member.status ? (status === "SUSPENDED" ? "SUSPENDED" : "REACTIVATED") : role !== member.role ? "ROLE_CHANGED" : "UPDATED",
+        ...(reason ? { reason } : {}),
       });
       return updated;
     });
@@ -108,7 +115,11 @@ export class Team {
       const invite = await db.tenantInvitation.upsert({
         where: key, create: { ...data, tenantId, email }, update: data, select: invitationSelect,
       });
-      await auditTenant(db, actor, tenantId, "MEMBER_INVITED", { invitationId: invite.id, role });
+      await auditTenant(db, actor, tenantId, prior ? "INVITATION_RESENT" : "MEMBER_INVITED", { invitationId: invite.id, role });
+      const recipient = await db.user.findUnique({ where: { email }, select: { id: true } });
+      if (recipient) await emitNotification(db, { eventKey: `invitation:${invite.id}:${recipient.id}`, tenantId, category: "TEAM", kind: "TEAM_INVITATION",
+        title: `Invitation to ${scope.tenant.name}`, body: `You have been invited as ${role.toLowerCase()}.`, link: "/app/team", userIds: [recipient.id],
+        email: { templateKey: "general", values: {} }, correlationId: actor.requestId });
       return { invitation: invitationInfo(invite), token };
     });
   }
@@ -138,16 +149,20 @@ export class Team {
         throw new ApiError(403, "EMAIL_VERIFICATION_REQUIRED", "Verify your email before accepting an invitation.");
       }
       const invite = await db.tenantInvitation.findFirst({
-        where: { tenantId: candidate.tenantId, tokenHash: digest, email: user.email, status: "PENDING",
-          expiresAt: { gt: new Date() } },
+        where: { tenantId: candidate.tenantId, tokenHash: digest, email: user.email, status: { in: ["PENDING", "ACCEPTED"] } },
         include: { tenant: { select: { id: true, name: true, status: true } }, issuer: { select: { status: true, role: true } } },
       });
       if (!invite || invite.role === "OWNER" || invite.issuer.status !== "ACTIVE" ||
-        !selectableTenant(invite.tenant.status) || !canManageRole(invite.issuer.role, invite.role)) throw invalidInvitation();
+        !selectableTenant(invite.tenant.status) || !canManageRole(invite.issuer.role, invite.role) ||
+        (invite.status === "PENDING" && invite.expiresAt <= new Date())) throw invalidInvitation();
       checkPermission(effectivePermissions(invite.issuer.role, invite.tenant.status), "members.invite");
       const membership = { tenantId: invite.tenantId, userId: actor.userId };
       const key = { tenantId_userId: membership };
       const current = await db.tenantMembership.findUnique({ where: key });
+      if (invite.status === "ACCEPTED") {
+        if (current?.status !== "ACTIVE" || current.role !== invite.role) throw invalidInvitation();
+        return invite.tenant;
+      }
       if (current && current.status !== "REMOVED") throw invalidInvitation();
       await db.tenantMembership.upsert({
         where: key, create: { ...membership, role: invite.role, status: "ACTIVE" },
@@ -157,6 +172,10 @@ export class Team {
         where: { id: invite.id, tenantId: invite.tenantId }, data: { status: "ACCEPTED", acceptedAt: new Date() },
       });
       await auditTenant(db, actor, invite.tenantId, "INVITATION_ACCEPTED", { invitationId: invite.id, role: invite.role });
+      await emitNotification(db, { eventKey: `invitation-accepted:${invite.id}:${actor.userId}`, tenantId: invite.tenantId,
+        category: "TEAM", kind: "TEAM_INVITATION_ACCEPTED", title: "Invitation accepted",
+        body: `${user.email} joined ${invite.tenant.name}.`, link: "/app/team", userIds: [invite.invitedByUserId],
+        email: { templateKey: "general", values: {} }, correlationId: actor.requestId });
       return invite.tenant;
     });
   }

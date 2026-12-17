@@ -6,8 +6,8 @@ import { normalizeApiBase } from "./src/config/api-base";
 
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const target = new URL(env.DEV_API_TARGET || "http://127.0.0.1:4000");
-  const port = Number(env.DEV_PORT || 5173);
+  const target = new URL(env.DEV_API_TARGET || "http://127.0.0.1:5000");
+  const port = Number(env.DEV_PORT || 8080);
   if (!["https:", "http:"].includes(target.protocol) || target.href !== `${target.origin}/`) {
     throw new Error("DEV_API_TARGET must be an HTTP origin.");
   }
@@ -17,6 +17,10 @@ export default defineConfig(({ mode, command }) => {
   normalizeApiBase(env.VITE_API_BASE_URL, command === "build" && mode !== "integration");
 
   return {
+    base: "/",
+    build: { sourcemap: false },
+    envPrefix: [],
+    define: { "import.meta.env.VITE_API_BASE_URL": JSON.stringify(env.VITE_API_BASE_URL ?? "") },
     plugins: [react(), tailwindcss()],
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {

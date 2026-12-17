@@ -134,7 +134,7 @@ test("Phase 10 labels and encrypted files through Express and MariaDB", async (t
   codes.push(outside.code);
   const outsideAdapter = { ...adapter, code: outside.code };
   const { ProviderRegistry } = await import("../src/modules/shipments/providers.js");
-  courier.registry = new ProviderRegistry([adapter, unsafeAdapter, courier.registry.get(unverifiedCode, "SANDBOX")!, outsideAdapter]);
+  courier.registry = ProviderRegistry.forFixtures([adapter, unsafeAdapter, courier.registry.get(unverifiedCode, "SANDBOX")!, outsideAdapter]);
   async function book(user: typeof owner, businessId: string, orderId: string, providerId: string) {
     const path = `/tenants/${businessId}/shipping/`;
     const quote = await check(await user.call(path + "quotes", { orderId, providerId }), 201);

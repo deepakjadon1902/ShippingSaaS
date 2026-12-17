@@ -3,7 +3,8 @@ import { createApp } from "./app.js";
 import { parseAuthEnv } from "./config/auth-env.js";
 import { ConfigurationError, parseEnv } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
-import { checkSchemaBaseline, createDatabase } from "./database/client.js";
+import { checkDatabaseReadiness, createDatabase } from "./database/client.js";
+import { isWorkerAvailable } from "./database/worker-readiness.js";
 import { createAuthRouter } from "./modules/auth/router.js";
 import { resolveSession } from "./modules/auth/session-middleware.js";
 import { Sessions } from "./modules/auth/sessions.js";
@@ -16,6 +17,7 @@ import { createPlatformRouter } from "./modules/tenancy/platform.js";
 import { createTenantRouter } from "./modules/tenancy/router.js";
 import { TenantScope } from "./modules/tenancy/scope.js";
 import { createTrackingWebhooks } from "./modules/tracking/webhooks.js";
+import { createNotificationWebhookRouter } from "./modules/notifications/webhooks.js";
 import { labelVault } from "./modules/labels/storage.js";
 
 try {
@@ -24,16 +26,18 @@ try {
   const logger = createLogger(config);
   const gateway = createRazorpay(parseRazorpayEnv(process.env, config.environment));
   const importLimits = ordersEnv(process.env);
-  const courier = courierRuntime(verifiedAdapters, config.environment, process.env);
+  const courier = courierRuntime(verifiedAdapters, config.environment, process.env, logger);
   const labelStorage = labelVault(process.env);
   const database = config.database ? createDatabase(config.database) : undefined;
   const auth = database ? createAuthRouter({ database, config: authConfig, logger }) : undefined;
   const scope = database ? new TenantScope(database, new Sessions(database, authConfig)) : undefined;
   const session = scope ? resolveSession(scope.sessions, config.secureCookies) : undefined;
-  const server = createApp(config, { logger, auth, checkReadiness: checkSchemaBaseline(database),
+  const server = createApp(config, { logger, auth, checkReadiness: checkDatabaseReadiness(database),
+    checkWorker: (queue) => isWorkerAvailable(database, queue),
     tenants: scope && session ? createTenantRouter(scope, session, gateway, importLimits, courier, labelStorage) : undefined,
     platform: scope && session ? createPlatformRouter(scope, session, courier, labelStorage) : undefined,
     webhooks: database ? createWebhookRouter(database, gateway) : undefined,
+    notificationWebhooks: database ? createNotificationWebhookRouter(database, process.env.NOTIFICATION_WEBHOOK_SECRET) : undefined,
     trackingWebhooks: database ? createTrackingWebhooks(database, courier) : undefined,
     trustedProxies: authConfig.trustedProxies })
     .listen(config.port, config.host, () => {
@@ -41,6 +45,7 @@ try {
     });
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
+  server.timeout = 35_000;
 
   let shuttingDown = false;
   function shutdown(exitCode: number) {

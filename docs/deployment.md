@@ -1,5 +1,7 @@
 # Hostinger deployment plan
 
+Use the [Phase 11 readiness report and staging runbook](phase-reports/phase-11.md) for the current deployment sequence, exact general and tracking cron schedule, and account verification gates. The sections below document earlier phase decisions.
+
 Public documentation reviewed on 18 November 2026. hPanel verification, database connectivity and deployment remain pending.
 
 | Area | Documented behavior and application plan |
@@ -35,13 +37,19 @@ The approved engine is Hostinger-managed MariaDB. The hPanel documentation uses 
 | Setting | Development | Staging and production |
 | --- | --- | --- |
 | `APP_ENV` | `development` | Set the applicable value explicitly, `staging` or `production`. Run the hosted processes with `NODE_ENV=production`. |
-| `HOST` and `PORT` | Defaults `127.0.0.1:4000` | Bind `0.0.0.0` by default and prefer Hostinger's assigned `PORT`, with 3000 as the hosted fallback. Confirm binding in account diagnostics. |
+| `HOST` and `PORT` | Defaults `127.0.0.1:5000` | Bind `0.0.0.0` by default and prefer Hostinger's assigned `PORT`, with 3000 as the hosted fallback. Confirm binding in account diagnostics. |
 | `ALLOWED_ORIGINS` | Exact Vite origins, comma-separated | Exact HTTPS frontend origin for that environment. Use `https://shipping.brajmart.com` in production. |
-| `DATABASE_URL` | Dedicated MariaDB development credentials | Dedicated credentials per environment. Use `mysql://` and percent-encode credentials. Confirm same-host `127.0.0.1:3306` in hPanel. For a hosted non-loopback database, supply `sslcert` and `sslaccept=strict` in the connection URL and validate the server certificate. |
+| `DATABASE_URL` | Dedicated MariaDB development credentials | Dedicated credentials per environment. Use `mysql://` and percent-encode credentials. Confirm same-host `127.0.0.1:3306` in hPanel. Every non-loopback database URL requires `sslaccept=strict`; `sslcert` is optional and, when supplied, must identify a trusted server CA bundle. |
 | `MIGRATION_DATABASE_URL` | Optional separate migration user | Set only in the secure migration environment when the database supports separate migration grants. It takes precedence for Prisma CLI. |
 | `SHADOW_DATABASE_URL` | Optional dedicated dev shadow schema for `prisma migrate dev` | Keep unset in staging and production. Committed staging/production migrations use `prisma migrate deploy`. |
 | `DB_CONNECTION_LIMIT` | Defaults to four | Check MariaDB's connection quota across app processes and future cron jobs. Adjust per environment after testing. |
 | `VITE_API_BASE_URL` | Prefer relative requests via the Vite proxy | Set the exact HTTPS API origin before building. Production is `https://api.shipping.brajmart.com`. Values prefixed `VITE_` are public. |
+
+### Hostinger staging database TLS verification
+
+On 7 December 2026, a credential-free external inspection of `srv664.hstgr.io:3306` completed a MySQL SSLRequest/STARTTLS upgrade. Node.js used `rejectUnauthorized: true` with no custom CA and reported authorization success and hostname success for `srv664.hstgr.io`. The endpoint presented `CN=*.hstgr.io` with SANs `*.hstgr.io` and `hstgr.io`, issued by Let's Encrypt `YE1`; the negotiated protocol was TLS 1.3 with `TLS_AES_256_GCM_SHA384`. No username, password, authentication or SQL was used.
+
+The runtime therefore enables strict TLS for every non-loopback `DATABASE_URL` with `sslaccept=strict`. `sslcert` is optional: when omitted, MariaDB Connector uses Node's default trusted CA store; when supplied, the file is read as a trusted server CA bundle and passed as `ssl.ca`. In both cases certificate and hostname verification remain enabled. This inspection is certificate-only evidence; authenticated database access, grants, schema state and the Hostinger MariaDB version remain separate staging checks.
 
 Deploy the backend from its own root with entry `dist/server.js`. Use the lockfile and include dev dependencies in the build/migration environment so Prisma CLI and TypeScript are available. Run `npm run build` there. The runtime uses compiled JavaScript and production dependencies. Before starting the release, run `npm run db:migrate:deploy` in a controlled shell with the target's migration credentials. Run `npm run db:migrate:status` to confirm history. Keep migrations out of the normal Express startup. The frontend build is `npm run build` from its own root and serves `dist/`.
 

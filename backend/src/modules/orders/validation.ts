@@ -55,6 +55,7 @@ export const orderInput = z.strictObject({
 export type OrderInput = z.infer<typeof orderInput>;
 export const filters = z.strictObject({ q: safeText(100).optional(), state: z.enum(["DRAFT", "CONFIRMED", "READY_TO_SHIP", "CANCELLED"]).optional(),
   paymentMode: z.enum(["PREPAID", "COD"]).optional(), from: z.iso.date().optional(), to: z.iso.date().optional(),
+  zone: z.enum(["UTC", "Asia/Kolkata"]).optional(), awaitingShipment: z.literal("true").optional(),
 }).refine((value) => !value.from || !value.to || value.from <= value.to, { path: ["to"], message: "End date must be on or after the start date." });
 export const revision = z.number().int().min(1).max(2_000_000_000);
 export const transitionInput = z.discriminatedUnion("to", [

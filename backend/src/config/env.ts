@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const defaultOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
+const defaultOrigins = ["http://localhost:8080", "http://127.0.0.1:8080"];
 const loopback = new Set(["127.0.0.1", "localhost", "::1"]);
 
 function optionalValue(value: unknown) {
@@ -24,6 +24,7 @@ export interface DatabaseConfig {
   password: string;
   database: string;
   connectionLimit: number;
+  tlsEnabled: boolean;
   caPath?: string;
 }
 
@@ -34,10 +35,10 @@ export class ConfigurationError extends Error {
   }
 }
 
-function parseDatabaseUrl(raw: string, connectionLimit: number, hosted: boolean): DatabaseConfig {
+function parseDatabaseUrl(raw: string, connectionLimit: number): DatabaseConfig {
   const error = new ConfigurationError(
     "DATABASE_URL must use a mysql:// TCP connection with database and credentials. " +
-    "Hosted non-loopback connections require sslcert and sslaccept=strict.",
+    "Non-loopback connections require sslaccept=strict; sslcert is optional.",
   );
   try {
     const url = new URL(raw);
@@ -48,15 +49,19 @@ function parseDatabaseUrl(raw: string, connectionLimit: number, hosted: boolean)
     const database = decodeURIComponent(url.pathname.slice(1));
     const caPath = url.searchParams.get("sslcert") || undefined;
     const strictTls = url.searchParams.get("sslaccept") === "strict";
+    const loopbackHost = loopback.has(host.toLowerCase());
+    const validTlsQuery =
+      (url.searchParams.size === 0 && !caPath && !strictTls) ||
+      (strictTls && url.searchParams.size === (caPath ? 2 : 1));
     if (
       url.protocol !== "mysql:" || url.hash || !host || !user || !password ||
       !/^[A-Za-z0-9_-]+$/.test(database) || port < 1 || port > 65535 ||
-      url.searchParams.size !== (caPath && strictTls ? 2 : 0) ||
-      (hosted && !loopback.has(host.toLowerCase()) && !caPath)
+      !validTlsQuery ||
+      (!loopbackHost && !strictTls)
     ) {
       throw error;
     }
-    return { host, port, user, password, database, connectionLimit, caPath };
+    return { host, port, user, password, database, connectionLimit, tlsEnabled: strictTls, caPath };
   } catch {
     throw error;
   }
@@ -85,20 +90,21 @@ export function parseEnv(source: NodeJS.ProcessEnv) {
     try {
       const url = new URL(origin);
       if (url.origin !== origin || !["https:", "http:"].includes(url.protocol)) throw new Error();
-      if (hosted && url.protocol !== "https:") throw new Error();
+      const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+      if (hosted && (url.protocol !== "https:" || loopback.has(host) || host.endsWith(".localhost") || /^127\./.test(host))) throw new Error();
     } catch {
-      throw new ConfigurationError("ALLOWED_ORIGINS must contain exact HTTP origins and use HTTPS when hosted.");
+      throw new ConfigurationError("ALLOWED_ORIGINS must contain exact HTTP origins and use HTTPS when hosted. Hosted origins cannot be loopback.");
     }
   }
 
   return {
     environment: env.APP_ENV,
     host: env.HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1"),
-    port: env.PORT ?? (hosted ? 3000 : 4000),
+    port: env.PORT ?? (hosted ? 3000 : 5000),
     allowedOrigins: new Set(origins),
     logLevel: env.LOG_LEVEL,
     secureCookies: hosted,
-    database: env.DATABASE_URL ? parseDatabaseUrl(env.DATABASE_URL, env.DB_CONNECTION_LIMIT, hosted) : undefined,
+    database: env.DATABASE_URL ? parseDatabaseUrl(env.DATABASE_URL, env.DB_CONNECTION_LIMIT) : undefined,
   };
 }
 

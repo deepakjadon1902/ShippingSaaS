@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { shipmentStatuses } from "@/domain/shipment-status";
 import { sessionMutation, sessionUpload } from "./auth-api";
 import { api } from "./browser-api";
 
@@ -15,7 +16,10 @@ const fields = z.object({ merchantNumber: z.string(), externalReference: z.strin
 const summary = fields.pick({ merchantNumber: true, customerName: true, customerPhone: true, paymentMode: true, codAmount: true }).extend({
   id: z.uuid(), state: orderState, source: z.enum(["MANUAL", "EXCEL", "API", "INTEGRATION"]), total: z.string(), currency: z.literal("INR"), createdAt: z.string(), revision: z.number(),
 });
-const detail = summary.extend({ ...fields.shape, items: z.array(item.extend({ line: z.number(), total: z.string() })), subtotal: z.string(), cancellationReason: z.string().nullable() });
+const detail = summary.extend({ ...fields.shape, items: z.array(item.extend({ line: z.number(), total: z.string() })), subtotal: z.string(), cancellationReason: z.string().nullable(),
+  fulfillment: z.object({ canReopen: z.boolean(), shipments: z.array(z.object({ id: z.uuid(), awb: z.string(), provider: z.string(), active: z.boolean(), status: shipmentStatuses })),
+    booking: z.object({ id: z.uuid(), state: z.enum(["QUEUED", "DISPATCHING", "PENDING", "UNCERTAIN", "CONFIRMED", "FAILED"]),
+      active: z.boolean(), code: z.string().nullable() }).nullable() }) });
 const event = z.object({ revision: z.number(), action: z.string(), from: orderState.nullable(), to: orderState, createdAt: z.string(), actor: z.object({ name: z.string() }).nullable() });
 const importConfig = z.object({ bytes: z.number(), rows: z.number(), maxColumns: z.number(), columns: z.array(z.object({ field: z.string(), title: z.string(), required: z.boolean() })) });
 const imported = z.object({ id: z.uuid(), filename: z.string(), fileSize: z.number(), rowCount: z.number(), validRows: z.number(), invalidRows: z.number(),
@@ -56,6 +60,8 @@ export const ordersApi = {
     sessionMutation(`${orders(tenant)}/${segment(id)}`, z.void(), "PUT", { revision, order }, key),
   change: (tenant: string, id: string, revision: number, change: Change, key: string) =>
     sessionMutation(`${orders(tenant)}/${segment(id)}/state`, z.void(), "PATCH", { revision, change }, key),
+  reopen: (tenant: string, id: string, revision: number, key: string) =>
+    sessionMutation(`${orders(tenant)}/${segment(id)}/reopen`, z.void(), "POST", { revision }, key),
   duplicate: (tenant: string, id: string, merchantNumber: string, key: string) =>
     sessionMutation(`${orders(tenant)}/${segment(id)}/duplicate`, created, "POST", { merchantNumber }, key),
   bulk: (tenant: string, ordersList: { id: string; revision: number }[], change: Change, key: string) =>

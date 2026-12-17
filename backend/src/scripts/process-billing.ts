@@ -1,8 +1,11 @@
 import "dotenv/config";
 import { ConfigurationError, parseEnv } from "../config/env.js";
+import { parseAuthEnv } from "../config/auth-env.js";
 import { createLogger } from "../config/logger.js";
+import type { Prisma } from "../generated/prisma/client.js";
 import { checkSchemaBaseline, createDatabase } from "../database/client.js";
-import { claimJob, failJob, runBillingJob } from "../modules/billing/jobs.js";
+import { recordWorkerCompletion } from "../database/worker-readiness.js";
+import { claimJob, failJob, runBillingJob, validateJobPayload } from "../modules/billing/jobs.js";
 import { ApiError } from "../middleware/errors.js";
 import { createRazorpay, parseRazorpayEnv } from "../modules/billing/razorpay.js";
 import { runOrderImportJob } from "../modules/orders/imports.js";
@@ -13,48 +16,105 @@ import { verifiedAdapters } from "../modules/shipments/providers.js";
 import { discoverTracking, runTrackingJob } from "../modules/tracking/sync.js";
 import { purgeExpiredLabels, runLabelJob, settleDeadLabelJobs } from "../modules/labels/labels.js";
 import { labelVault } from "../modules/labels/storage.js";
+import { expireFinancialImport, runFinancialImportJob } from "../modules/financial/imports.js";
+import { runFinancialReconciliationJob } from "../modules/financial/reconciliation.js";
+import { createResendSender, runEmailDeliveryJob, runNotificationDispatch } from "../modules/notifications/service.js";
+import { enqueueDueSchedules, runTrackingSweep } from "../modules/automation/schedules.js";
 
 async function run() {
+  const args = process.argv.slice(2);
+  const queue = args[0] === "--queue=general" ? "general" : args[0] === "--queue=tracking" ? "tracking"
+    : args[0] === "--queue=communications" ? "communications" : "all";
+  if (args.length && (args.length !== 1 || queue === "all")) throw new ConfigurationError("Use --queue=general, --queue=tracking, or --queue=communications.");
   const config = parseEnv(process.env);
-  if (!config.database) throw new ConfigurationError("The billing processor requires a database configuration.");
+  if (!config.database) throw new ConfigurationError("The background processor requires a database configuration.");
   const logger = createLogger(config);
+  const notificationSender = createResendSender(parseAuthEnv(process.env, config).mail);
   const gateway = createRazorpay(parseRazorpayEnv(process.env, config.environment));
-  const courier = courierRuntime(verifiedAdapters, config.environment, process.env);
+  const courier = courierRuntime(verifiedAdapters, config.environment, process.env, logger);
   const labels = { courier, vault: labelVault(process.env) };
   const db = createDatabase(config.database);
+  const workerId = process.env.WORKER_ID?.trim() || `worker-${process.pid}`;
+  let stopping = false;
+  const stop = () => { stopping = true; };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  const watchdog = setTimeout(() => {
+    logger.error({ queue }, "Background processor exceeded its shutdown deadline");
+    process.exit(1);
+  }, 75_000);
+  watchdog.unref();
   try {
-    if (!await checkSchemaBaseline(db)()) throw new ConfigurationError("The billing database migration is required.");
+    if (!await checkSchemaBaseline(db)()) throw new ConfigurationError("The background processor requires the current schema.");
     const deadline = Date.now() + 45_000;
-    await purgeExpiredLabels(db, deadline);
-    await settleDeadLabelJobs(db, deadline);
-    await discoverTracking(db, courier, deadline);
-    for (let count = 0; count < 20 && Date.now() < deadline; count++) {
-      const job = await claimJob(db, new Date());
-      if (!job) break;
-      const result = await (() => {
-        switch (job.kind) {
-          case "ORDER_IMPORT": return runOrderImportJob(db, job);
-          case "COURIER_OPERATION": return runCourierOperation(db, courier, job);
-          case "COURIER_QUOTE":
-          case "COURIER_HEALTH": return runCourierMaintenance(db, courier, job);
-          case "TRACKING_POLL":
-          case "TRACKING_WEBHOOK": return runTrackingJob(db, courier, job).catch(async () => ({
-            ok: false as const, code: await failJob(db, job, new ApiError(503, "TRACKING_JOB_ERROR", "Tracking job processing failed.")),
-          }));
-          case "LABEL_GENERATE": return runLabelJob(db, labels, job).catch(async () => ({
-            ok: false as const, code: await failJob(db, job, new ApiError(503, "LABEL_JOB_ERROR", "Label job processing failed.")),
-          }));
-          default: return runBillingJob(db, gateway, job);
-        }
-      })();
-      if (!result.ok) logger.warn({ jobId: job.id, code: result.code }, "Background job did not complete");
+    if (queue !== "tracking" && queue !== "communications") {
+      if (!stopping) await purgeExpiredLabels(db, deadline);
+      if (!stopping) await settleDeadLabelJobs(db, deadline);
     }
+    if ((queue === "tracking" || queue === "all") && !stopping) {
+      await enqueueDueSchedules(db, new Date(), 4);
+      await discoverTracking(db, courier, deadline);
+    }
+    const kind: Prisma.BillingJobWhereInput["kind"] = queue === "tracking" ? { in: ["TRACKING_POLL", "TRACKING_SWEEP"] }
+      : queue === "general" ? { not: "TRACKING_POLL", notIn: ["NOTIFICATION_DISPATCH", "EMAIL_DELIVERY", "EMAIL_STALE"] }
+      : queue === "communications" ? { in: ["NOTIFICATION_DISPATCH", "EMAIL_DELIVERY", "EMAIL_STALE"] } : undefined;
+    let processed = 0;
+    let failed = 0;
+    for (; !stopping && processed < 20 && Date.now() < deadline; processed++) {
+      const job = await claimJob(db, new Date(), undefined, kind, workerId);
+      if (!job) break;
+      let result: { ok: boolean; code?: string };
+      try {
+        validateJobPayload(job);
+        result = await (() => {
+          switch (job.kind) {
+            case "ORDER_IMPORT": return runOrderImportJob(db, job);
+            case "COURIER_OPERATION": return runCourierOperation(db, courier, job);
+            case "COURIER_QUOTE":
+            case "COURIER_HEALTH": return runCourierMaintenance(db, courier, job);
+            case "TRACKING_POLL":
+            case "TRACKING_WEBHOOK": return runTrackingJob(db, courier, job).catch(async () => ({
+              ok: false as const, code: await failJob(db, job, new ApiError(503, "TRACKING_JOB_ERROR", "Tracking job processing failed.")),
+            }));
+            case "TRACKING_SWEEP": return runTrackingSweep(db, courier, job, deadline);
+            case "LABEL_GENERATE": return runLabelJob(db, labels, job).catch(async () => ({
+              ok: false as const, code: await failJob(db, job, new ApiError(503, "LABEL_JOB_ERROR", "Label job processing failed.")),
+            }));
+            case "FINANCIAL_IMPORT": return runFinancialImportJob(db, job);
+            case "FINANCIAL_RECONCILIATION": return runFinancialReconciliationJob(db, job);
+            case "FINANCIAL_STALE": return expireFinancialImport(db, job);
+            case "NOTIFICATION_DISPATCH": return runNotificationDispatch(db, job);
+            case "EMAIL_DELIVERY": return runEmailDeliveryJob(db, job, notificationSender);
+            case "EMAIL_STALE": return runEmailDeliveryJob(db, job, notificationSender);
+            default: return runBillingJob(db, gateway, job);
+          }
+        })();
+      } catch (error) {
+        result = { ok: false, code: await failJob(db, job, error) };
+      }
+      if (!result.ok) {
+        failed++;
+        logger.warn({ jobId: job.id, code: result.code }, "Background job did not complete");
+      }
+    }
+    if (stopping) {
+      logger.warn({ queue, processed, failed }, "Background processor stopped before completion");
+      process.exitCode = 1;
+      return;
+    }
+    if (queue === "general" || queue === "all") await recordWorkerCompletion(db, "GENERAL");
+    if (queue === "tracking" || queue === "all") await recordWorkerCompletion(db, "TRACKING");
+    logger.info({ queue, processed, failed, limitReached: processed === 20 || Date.now() >= deadline }, "Background processor completed");
   } finally {
-    await db.$disconnect();
+    try { await db.$disconnect(); } finally {
+      clearTimeout(watchdog);
+      process.removeListener("SIGTERM", stop);
+      process.removeListener("SIGINT", stop);
+    }
   }
 }
 
 run().catch((error: unknown) => {
-  console.error(error instanceof ConfigurationError ? error.message : "The billing processor could not run.");
+  console.error(error instanceof ConfigurationError ? error.message : "The background processor could not run.");
   process.exitCode = 1;
 });

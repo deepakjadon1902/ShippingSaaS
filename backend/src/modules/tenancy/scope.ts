@@ -9,7 +9,9 @@ import { allowedMemberRoles, checkPermission, effectivePermissions, missing,
 export interface TenantActor extends SessionIdentity { requestId: string }
 
 export const summarySelect = { id: true, name: true, status: true } satisfies Prisma.TenantSelect;
-export const profileSelect = { ...summarySelect, contactEmail: true, contactPhone: true,
+export const profileSelect = { ...summarySelect, legalName: true, contactEmail: true, contactPhone: true,
+  addressLine1: true, addressLine2: true, city: true, region: true, postalCode: true, country: true,
+  website: true, description: true, taxId: true,
   createdAt: true, updatedAt: true } satisfies Prisma.TenantSelect;
 
 export function auditTenant(
@@ -41,7 +43,8 @@ export class TenantScope {
       const current = await this.current(db, session);
       if (!current.activeTenantId) return null;
       try {
-        return await tenantMembership(db, session.userId, current.activeTenantId);
+        const selected = await tenantMembership(db, session.userId, current.activeTenantId);
+        return { ...selected, userId: session.userId };
       } catch (error) {
         if (error instanceof ApiError && ["TENANT_UNAVAILABLE", "TENANT_RESOURCE_NOT_FOUND"].includes(error.code)) return null;
         throw error;
@@ -54,7 +57,7 @@ export class TenantScope {
     if (current.activeTenantId !== tenantId) throw missing();
     const scope = await tenantMembership(db, session.userId, tenantId);
     checkPermission(scope.permissions, permission);
-    return scope;
+    return { ...scope, userId: session.userId };
   }
 
   read<T>(session: SessionIdentity, tenantId: string, permission: TenantPermission,
@@ -83,7 +86,7 @@ export class TenantScope {
       await this.sessions.requireActive(db, session);
       const selected = await tenantMembership(db, session.userId, tenantId);
       await db.userSession.update({ where: { id: session.id }, data: { activeTenantId: tenantId } });
-      return selected;
+      return { ...selected, userId: session.userId };
     });
   }
 

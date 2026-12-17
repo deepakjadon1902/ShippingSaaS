@@ -1,8 +1,9 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { ordersApi, orderState, type Change, type Order, type OrderState, type OrderSummary } from "@/services/orders-api";
 import type { TenantContext } from "@/services/tenant-api";
+import { statusLabels } from "@/domain/shipment-status";
 import { errorMessage } from "../auth/forms";
 import { Card, date, Failure, Loading, More } from "../onboarding/common";
 import { AccessDenied } from "../portal/guards";
@@ -13,6 +14,7 @@ const states: Record<OrderState, string> = { DRAFT: "Draft", CONFIRMED: "Confirm
 const money = (value: string | null) => value === null ? "—" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(Number(value));
 const tenantKey = (tenant: string) => ["businesses", "orders", tenant] as const;
 const href = (id: string) => `/app/orders/${id}`;
+type OrderAction = Change["to"] | "DRAFT";
 
 function ActionConfirm({ title, reasonRequired, pending, error, act, close }: { title: string; reasonRequired: boolean;
   pending: boolean; error: Error | null; act: (reason: string) => void; close: () => void }) {
@@ -36,9 +38,23 @@ function ActionConfirm({ title, reasonRequired, pending, error, act, close }: { 
 }
 
 export function OrderDirectory({ context }: { context: TenantContext }) {
+  const [search, setSearch] = useSearchParams();
+  const [phrase, setPhrase] = useState("");
+  const filters: Record<string, string> = phrase ? { q: phrase } : {};
+  for (const field of ["state", "paymentMode", "from", "to", "zone", "awaitingShipment"]) {
+    const value = search.get(field);
+    if (value) filters[field] = value;
+  }
+  return <FilteredOrders key={JSON.stringify(filters)} context={context} filters={filters} apply={({ q, ...values }) => {
+    setPhrase(q ?? "");
+    setSearch(values);
+  }} />;
+}
+
+function FilteredOrders({ context, filters, apply }: { context: TenantContext; filters: Record<string, string>;
+  apply: (values: Record<string, string>) => void }) {
   const tenant = context.tenant.id;
   const cache = useQueryClient();
-  const [filters, setFilters] = useState<Record<string, string>>({});
   const [selection, setSelection] = useState<Record<string, OrderSummary>>({});
   const [action, setAction] = useState<Change["to"]>();
   const [message, setMessage] = useState("");
@@ -69,15 +85,20 @@ export function OrderDirectory({ context }: { context: TenantContext }) {
     <form className="portal-card onboarding-filter" onSubmit={(event) => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
-      setFilters(Object.fromEntries([...data.entries()].map(([key, value]) => [key, String(value).trim()])));
-      setSelection({}); setAction(undefined); setMessage("");
+      apply(Object.fromEntries([...data.entries()].map(([key, value]) => [key, String(value).trim()]).filter((entry) => entry[1])));
     }}>
-      <label>Search orders<input type="search" name="q" maxLength={100} placeholder="Order number, customer or phone" /></label>
-      <label>Order status<select name="state"><option value="">All statuses</option>{orderState.options.map((state) => <option key={state} value={state}>{states[state]}</option>)}</select></label>
-      <label>Payment mode<select name="paymentMode"><option value="">All payment modes</option><option value="PREPAID">Prepaid</option><option value="COD">COD</option></select></label>
-      <label>Created from (UTC)<input type="date" name="from" /></label><label>Created through (UTC)<input type="date" name="to" /></label>
+      <label>Search orders<input type="search" name="q" defaultValue={filters.q} maxLength={100} placeholder="Order number, customer or phone" /></label>
+      <label>Order status<select name="state" defaultValue={filters.state ?? ""}><option value="">All statuses</option>{orderState.options.map((state) => <option key={state} value={state}>{states[state]}</option>)}</select></label>
+      <label>Payment mode<select name="paymentMode" defaultValue={filters.paymentMode ?? ""}><option value="">All payment modes</option><option value="PREPAID">Prepaid</option><option value="COD">COD</option></select></label>
+      <label>Created from ({filters.zone === "Asia/Kolkata" ? "IST" : "UTC"})<input type="date" name="from" defaultValue={filters.from} /></label>
+      <label>Created through ({filters.zone === "Asia/Kolkata" ? "IST" : "UTC"})<input type="date" name="to" defaultValue={filters.to} /></label>
+      {filters.zone === "Asia/Kolkata" && <input type="hidden" name="zone" value={filters.zone} />}
+      {filters.awaitingShipment && <input type="hidden" name="awaitingShipment" value="true" />}
       <button className="shipping-button">Apply filters</button>
+      {(filters.from || filters.to || filters.awaitingShipment || filters.state || filters.q || filters.paymentMode) &&
+        <button className="shipping-button secondary" type="button" onClick={() => apply({})}>Clear filters</button>}
     </form>
+    {filters.awaitingShipment === "true" && <p className="onboarding-note">Showing confirmed or ready orders without a shipment or a booking in progress.</p>}
     {message && <p role="status">{message}</p>}
     {!!selected.length && <div className="portal-card onboarding-controls"><strong>{selected.length} selected</strong>
       {canEdit && selected.every((row) => row.state === "DRAFT") && <button className="shipping-button secondary" onClick={() => { change.reset(); setAction("CONFIRMED"); }}>Confirm selected</button>}
@@ -147,7 +168,7 @@ export function OrderScreen({ context, mode }: { context: TenantContext; mode: "
   const tenant = context.tenant.id;
   const navigate = useNavigate();
   const cache = useQueryClient();
-  const [action, setAction] = useState<{ to: Change["to"]; revision: number }>();
+  const [action, setAction] = useState<{ to: OrderAction; revision: number }>();
   const [copy, setCopy] = useState(false);
   const [notice, setNotice] = useState("");
   const command = useRef<{ payload: string; key: string }>(null);
@@ -160,9 +181,15 @@ export function OrderScreen({ context, mode }: { context: TenantContext; mode: "
   }
   const transition = useMutation({ mutationFn: (reason: string) => {
     if (!action) throw new Error("Choose an order action.");
+    if (action.to === "DRAFT") return ordersApi.reopen(tenant, orderId, action.revision, keyFor(["reopen", orderId, action.revision]));
     const state: Change = action.to === "CANCELLED" ? { to: action.to, reason } : { to: action.to };
     return ordersApi.change(tenant, orderId, action.revision, state, keyFor([orderId, action.revision, state]));
-  }, onSuccess: async () => { setAction(undefined); setNotice("Order status updated."); await refresh(); } });
+  }, onSuccess: async () => {
+    const reopened = action?.to === "DRAFT";
+    setAction(undefined); setNotice(reopened ? "Order reopened for editing." : "Order status updated.");
+    await refresh();
+    if (reopened) void navigate(`${href(orderId)}/edit`);
+  } });
   const duplicate = useMutation({ mutationFn: (merchant: string) => ordersApi.duplicate(tenant, orderId, merchant, keyFor(["duplicate", orderId, merchant])),
     onSuccess: async (entry) => { await refresh(); void navigate(href(entry.id)); setCopy(false); } });
   const back = <Link to="/app/orders" className="onboarding-link">Back to orders</Link>;
@@ -175,7 +202,7 @@ export function OrderScreen({ context, mode }: { context: TenantContext; mode: "
   if (query.isPending) return <Loading text="Loading order…" />;
   const row = query.data;
   const canUpdate = context.permissions.includes("orders.update");
-  const selectAction = (to: Change["to"]) => { transition.reset(); setAction({ to, revision: row.revision }); };
+  const selectAction = (to: OrderAction) => { transition.reset(); setAction({ to, revision: row.revision }); };
   if (mode === "edit") return canUpdate && row.state === "DRAFT" ? <div className="onboarding-space"><Link className="onboarding-link" to={href(row.id)}>Back to order</Link>
     <OrderForm current={row} key={row.id} save={async (input, key, revision) => {
       if (revision === undefined) throw new Error("Reload the order before editing it.");
@@ -183,22 +210,43 @@ export function OrderScreen({ context, mode }: { context: TenantContext; mode: "
     }} />
   </div> : <AccessDenied back={href(row.id)} />;
 
+  const { shipments, booking, canReopen } = row.fulfillment;
+  const busy = shipments.some((shipment) => shipment.active) || !!booking?.active;
+  const preparing = row.state === "CONFIRMED" || row.state === "READY_TO_SHIP";
+  const packageReady = row.country === "IN" && /^[1-9]\d{5}$/.test(row.postalCode) && !!(row.weightKg && row.lengthCm && row.widthCm && row.heightCm);
   return <div className="onboarding-space">{back}
     {notice && <p role="status">{notice}</p>}
     <div className="onboarding-controls">
       {row.state === "DRAFT" && canUpdate && <Link className="shipping-button secondary" to={`${href(row.id)}/edit`}>Edit draft</Link>}
       {row.state === "DRAFT" && canUpdate && <button className="shipping-button" onClick={() => selectAction("CONFIRMED")}>Confirm order</button>}
-      {row.state === "CONFIRMED" && canUpdate && <button className="shipping-button" onClick={() => selectAction("READY_TO_SHIP")}>Mark ready to ship</button>}
+      {row.state === "CONFIRMED" && canUpdate && !busy && <button className="shipping-button" onClick={() => selectAction("READY_TO_SHIP")}>Mark ready to ship</button>}
       {canCreate && <button className="shipping-button secondary" onClick={() => { duplicate.reset(); setCopy(!copy); }}>Duplicate order</button>}
-      {row.state !== "CANCELLED" && context.permissions.includes("orders.delete") && <button className="shipping-button secondary" onClick={() => selectAction("CANCELLED")}>Cancel order</button>}
+      {row.state !== "CANCELLED" && !busy && context.permissions.includes("orders.delete") &&
+        <button className="shipping-button secondary" onClick={() => selectAction("CANCELLED")}>Cancel order</button>}
     </div>
-    {action && <ActionConfirm title={action.to === "CANCELLED" ? "Cancel this order" : action.to === "CONFIRMED" ? "Confirm this order" : "Mark this order ready"}
+    {action && <ActionConfirm title={action.to === "DRAFT" ? "Reopen this order as a draft" : action.to === "CANCELLED" ? "Cancel this order" :
+      action.to === "CONFIRMED" ? "Confirm this order" : "Mark this order ready"}
       reasonRequired={action.to === "CANCELLED"} act={transition.mutate} close={() => setAction(undefined)} pending={transition.isPending} error={transition.error} />}
     {copy && <Card title="Duplicate as a new draft"><form className="onboarding-form" onSubmit={(event) => {
       event.preventDefault(); duplicate.mutate(String(new FormData(event.currentTarget).get("number")));
     }}><label>New merchant order number<input required name="number" maxLength={64} /></label>
       {duplicate.error && <p role="alert" className="portal-error">{errorMessage(duplicate.error)}</p>}
       <button className="shipping-button" disabled={duplicate.isPending}>Create independent draft</button></form></Card>}
-    <Details row={row} /><OrderHistory tenant={tenant} order={row.id} />
+    <Details row={row} />
+    {(preparing || shipments.length > 0 || booking) && <Card title="Fulfillment">
+      {booking && <Link className="onboarding-link" to={`/app/shipment-activity/${booking.id}`}>
+        {booking.active ? "View booking in progress" : "View latest booking attempt"}</Link>}
+      {booking && <Link className="onboarding-link" to={`/app/shipment-activity?orderId=${row.id}`}>View booking history</Link>}
+      {shipments.length > 0 && <ul className="onboarding-list">{shipments.map((shipment) => <li key={shipment.id}>
+        <Link className="onboarding-link" to={`/app/shipments/${shipment.id}`}>Shipment {shipment.awb}</Link>
+        <span>{shipment.provider} · {statusLabels[shipment.status]}</span></li>)}</ul>}
+      {preparing && !busy && <>
+        {packageReady ? context.permissions.includes("shipments.book") && <Link className="shipping-button" to={`/app/create-shipment/${row.id}`}>Choose courier service</Link>
+          : <p>Provide package weight, all three dimensions and a domestic PIN before requesting a courier.</p>}
+        {canUpdate && canReopen && <button className="shipping-button secondary" onClick={() => selectAction("DRAFT")}>Reopen as draft</button>}
+      </>}
+      {booking?.active && <p>Resolve the existing booking before submitting another request or cancelling this order.</p>}
+    </Card>}
+    <OrderHistory tenant={tenant} order={row.id} />
   </div>;
 }

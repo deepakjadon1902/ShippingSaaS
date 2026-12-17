@@ -33,7 +33,7 @@ export function VerifyEmail() {
     <div className="space-y-5">
       {delivery === "accepted" && !verified && <Notice>Check your inbox for a verification link.</Notice>}
       {delivery === "unavailable" && !verified && <Notice error>
-        Your account was created. Email delivery is unavailable. You can request another link here.
+        Your account was created, but the verification email could not be delivered. Check the mail sender configuration, then request another link here.
       </Notice>}
       {verified ? <Notice>Your email is verified. You can now sign in.</Notice> : <>
         {token && <form className="space-y-4" onSubmit={form.submit(async () => {

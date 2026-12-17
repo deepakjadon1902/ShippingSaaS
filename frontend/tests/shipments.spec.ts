@@ -110,6 +110,13 @@ test("the portal checks assigned couriers, compares rates and displays confirmed
       await admin.goto(`${origin}/admin/couriers/credentials/${tenantId}`);
       await expect(admin.getByRole("heading", { name: "Local courier contract" })).toBeVisible();
       await expect(admin.getByText("Credential configured", { exact: true }).first()).toBeVisible();
+      await admin.goto(`${origin}/admin/couriers`);
+      const shadowfax = admin.getByRole("listitem").filter({ has: admin.getByText("Shadowfax", { exact: true }) });
+      await shadowfax.getByText("Capability evidence", { exact: true }).click();
+      const tracking = shadowfax.getByRole("listitem").filter({ has: admin.getByText("Tracking", { exact: true }) });
+      await expect(tracking.getByText("Simulated contract test passed", { exact: true })).toBeVisible();
+      await expect(tracking.getByText("Sandbox unverified · Live account unverified", { exact: true })).toBeVisible();
+      await expect(tracking.getByText(/Live disabled/)).toBeVisible();
     } finally { await platform.close(); }
 
     const other = await browser.newContext();
@@ -201,6 +208,56 @@ test("the tracking portal shows durable timeline updates, unavailable states and
   } finally {
     await fixture("cleanup", id);
   }
+});
+
+test("merchant can reopen a ready order and follow its persisted booking and tracking state from the dashboard", async ({ page }) => {
+  test.skip(process.env.TRACKING_BROWSER_FIXTURE !== "1", "Enable the dedicated tracking adapter fixture.");
+  test.setTimeout(180_000);
+  const id = randomUUID();
+  await fixture("prepare", id);
+  try {
+    await signIn(page, `owner-${id}@example.test`);
+    const tenant = await selectNew(page, `Workflow fixture ${id.slice(0, 8)}`);
+    await fixture("legacy-active", id, tenant);
+    const { orders } = JSON.parse((await fixture("tracking-ready", id, tenant)).stdout) as { orders: [string, string] };
+    const orderPath = `${origin}/app/orders/${orders[0]}`;
+    await page.goto(orderPath);
+    await page.getByRole("button", { name: "Reopen as draft" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Apply change" }).click();
+    await expect(page).toHaveURL(`${orderPath}/edit`);
+    await page.getByLabel("Weight (kg)").fill("1.5");
+    await page.getByRole("button", { name: "Save draft" }).click();
+    await expect(page).toHaveURL(orderPath);
+    await page.getByRole("button", { name: "Confirm order" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Apply change" }).click();
+    await page.getByRole("link", { name: "Choose courier service" }).click();
+    await page.getByRole("listitem").filter({ hasText: "Local tracking contract" }).getByRole("button", { name: "Get courier rate" }).click();
+    await page.getByRole("button", { name: "Select Local tracking contract rate" }).click();
+    await page.getByRole("button", { name: "Confirm shipment booking" }).click();
+    await expect(page.getByRole("link", { name: "Open shipping labels" })).toBeVisible();
+    await page.getByRole("link", { name: "View shipment" }).click();
+    await expect(page.getByRole("heading", { name: "Shipment for WEB-TRACK-VERIFIED" })).toBeVisible();
+    const shipmentUrl = page.url();
+    const shipment = new URL(shipmentUrl).pathname.split("/").at(-1);
+    await page.getByRole("link", { name: "View tracking" }).click();
+    await page.getByRole("button", { name: "Request refresh" }).click();
+    await expect(page.getByText("Refresh requested.")).toBeVisible();
+    await fixture("tracking-run", id, shipment);
+    await page.goto(shipmentUrl);
+    await expect(page.getByText("In transit", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Request pickup", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Cancel shipment", exact: true })).toHaveCount(0);
+    await page.getByRole("link", { name: "View order" }).click();
+    await expect(page).toHaveURL(orderPath);
+    await expect(page.getByText(/Local tracking contract · In transit/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reopen as draft" })).toHaveCount(0);
+    await page.goto(origin + "/app");
+    await page.getByText("View all 13 statuses", { exact: true }).click();
+    await page.getByRole("link", { name: "In transit", exact: true }).click();
+    await expect(page).toHaveURL(/status=IN_TRANSIT/);
+    await page.getByRole("link", { name: "WEB-TRACK-VERIFIED", exact: true }).click();
+    await expect(page).toHaveURL(shipmentUrl);
+  } finally { await fixture("cleanup", id); }
 });
 
 test("merchant labels can be created, downloaded, opened for print and generated in bulk", async ({ page, browser }) => {

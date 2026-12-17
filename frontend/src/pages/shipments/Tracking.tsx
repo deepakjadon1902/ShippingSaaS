@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import type { TenantContext } from "@/services/tenant-api";
+import { statusLabels, shipmentStatuses } from "@/domain/shipment-status";
 import { trackingApi, type Tracking, type TrackingJobFilter } from "@/services/tracking-api";
 import { BillingRecords, label } from "../billing/Records";
 import { Card, Failure, Loading } from "../onboarding/common";
@@ -44,11 +45,13 @@ export function TrackingDetail({ context }: { context: TenantContext }) {
   if (detail.isPending) return <Loading text="Loading tracking details…" />;
   if (detail.error) return <Failure failure={detail.error} />;
   const row = detail.data;
+  const stage = shipmentStatuses.safeParse(row.status);
   return <div className="onboarding-space">
     <Link className="onboarding-link" to="/app/tracking">Back to tracking</Link>
+    <Link className="onboarding-link" to={`/app/shipments/${row.id}`}>View shipment details</Link>
     <Card title="Current tracking status">
       <dl className="onboarding-facts">
-        <div><dt>Status</dt><dd><span className="shipping-tag">{label(row.status)}</span></dd></div>
+        <div><dt>Status</dt><dd><span className="shipping-tag">{stage.success ? statusLabels[stage.data] : label(row.status)}</span></dd></div>
         <div><dt>Courier</dt><dd>{row.provider}</dd></div>
         <div><dt>AWB</dt><dd>{row.awb}</dd></div>
         <div><dt>Provider reference</dt><dd>{row.providerRef}</dd></div>
@@ -57,6 +60,7 @@ export function TrackingDetail({ context }: { context: TenantContext }) {
         {row.bookingState === "CANCELLED" && <div><dt>Booking state</dt><dd>Cancelled</dd></div>}
       </dl>
       <p role="status">{trackingMessage(row)}</p>
+      {row.bookingState === "CANCELLED" && <p>Earlier courier events are retained below.</p>}
       {row.stale && <p>Tracking updates are stale.</p>}
       {row.canRefresh && context.permissions.includes("shipments.update") && <button className="shipping-button secondary"
         disabled={mutation.isPending} onClick={() => mutation.mutate()}>Request refresh</button>}
@@ -67,6 +71,7 @@ export function TrackingDetail({ context }: { context: TenantContext }) {
       load={(signal, cursor) => trackingApi.events(tenant, shipmentId, signal, cursor)}
       render={(event) => <><strong>{label(event.status)}</strong><span>Courier code {event.code}</span>
         <span>{event.occurredAt ? formatTime(event.occurredAt) : event.providerDate ?? "Time unavailable"}</span>
+        {event.futureDated && <span>Future-dated event. It has not advanced the shipment.</span>}
         {event.description && <span>{event.description}</span>}{event.location && <span>{event.location}</span>}
       </>} />
   </div>;

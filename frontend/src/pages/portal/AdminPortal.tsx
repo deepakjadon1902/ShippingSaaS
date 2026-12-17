@@ -10,11 +10,16 @@ import { adminPages, type PortalPage } from "./navigation";
 import { PortalFailure, PortalMessage, PortalShell } from "./PortalShell";
 import { AdminApplication, ApplicationQueue } from "../onboarding/AdminApplications";
 import { PlanCatalog, ProviderCatalog } from "../onboarding/Catalog";
-import { AdminPayments, AdminSubscription, BillingJobs, SubscriptionDirectory } from "../billing/AdminBilling";
-import { FailedImportJobs } from "../orders/Imports";
+import { AdminPayments, AdminSubscription, SubscriptionDirectory } from "../billing/AdminBilling";
 import { CredentialDirectory, IntegrationCatalog, ShipmentMonitoring } from "../shipments/AdminShipments";
 import { TrackingMonitoring } from "../shipments/Tracking";
 import { LabelMonitoring } from "../shipments/Labels";
+import { AdminFinancial } from "../financial/AdminFinancial";
+import { AdminCommunications } from "../notifications/AdminCommunications";
+import { PlatformAccess } from "./PlatformAccess";
+import { AdminSupport } from "../support/AdminSupport";
+import { PlatformSettings } from "../settings/PlatformSettings";
+import { OperationsWorkspace } from "../automation/OperationsWorkspace";
 
 const dateFormat = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" });
 
@@ -81,6 +86,7 @@ function Audit() {
 
 function PlatformPanel({ page, permissions }: { page: PortalPage; permissions: string[] }) {
   if (page.path === "businesses") return <Directory canReview={permissions.includes("platform.clients.manage")} />;
+  if (page.path === "access") return <PlatformAccess canManage={permissions.includes("platform.roles.manage")} />;
   if (page.path === "approvals") return <ApplicationQueue />;
   if (page.path === "assignments") return <ApplicationQueue assignments />;
   if (page.path === "approvals/:tenantId") return <AdminApplication assignments={false} />;
@@ -94,7 +100,11 @@ function PlatformPanel({ page, permissions }: { page: PortalPage; permissions: s
   if (page.path === "subscriptions") return <SubscriptionDirectory />;
   if (page.path === "subscriptions/:tenantId") return <AdminSubscription />;
   if (page.path === "payments") return <AdminPayments />;
-  if (page.path === "jobs") return <div className="onboarding-space"><BillingJobs /><FailedImportJobs /></div>;
+  if (page.path === "financial") return <AdminFinancial />;
+  if (page.path === "communications") return <AdminCommunications />;
+  if (page.path === "support") return <AdminSupport canManage={permissions.includes("platform.support.manage")} />;
+  if (page.path === "settings") return <PlatformSettings />;
+  if (page.path === "jobs") return <OperationsWorkspace permissions={permissions} />;
   if (page.path === "audit") return <Audit />;
   if (!page.path) return <PortalMessage title="Platform activity">
     <p>Open the business directory for current registration records. Operational metrics will appear as shipping and billing features are enabled.</p>

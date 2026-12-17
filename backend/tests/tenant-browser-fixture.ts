@@ -9,10 +9,11 @@ import { claimJob } from "../src/modules/billing/jobs.js";
 import { pollKey, runTrackingJob } from "../src/modules/tracking/sync.js";
 import { labelJobKey, runLabelJob } from "../src/modules/labels/labels.js";
 import { browserLabelCode, browserLabelVault } from "./label-browser-fixture.js";
+import { emitNotification, runNotificationDispatch } from "../src/modules/notifications/service.js";
 
 const [action, id] = process.argv.slice(2);
 if (!id || !/^[0-9a-f-]{36}$/.test(id) ||
-  !["prepare", "cleanup", "expire", "legacy-active", "billing", "order-viewer", "courier-ready", "tracking-ready", "tracking-run",
+  !["prepare", "cleanup", "expire", "legacy-active", "billing", "order-viewer", "notifications-ready", "courier-ready", "tracking-ready", "tracking-run",
     "label-ready", "label-run"].includes(action ?? "")) {
   throw new Error("Use a valid test action and identifier.");
 }
@@ -56,6 +57,23 @@ try {
         await tx.tenantMembership.create({ data: { tenantId: target.id, userId: invitee.id, role: "VIEWER" } });
       }
     });
+  } else if (action === "notifications-ready") {
+    const tenantId = process.argv[4];
+    if (!tenantId || !/^[0-9a-f-]{36}$/.test(tenantId)) throw new Error("Use the ID of a test tenant.");
+    const owner = await db.tenantMembership.findFirstOrThrow({ where: { tenantId, role: "OWNER", tenant: { status: "ACTIVE" }, user: { email: `owner-${id}@example.test` } }, select: { userId: true } });
+    const event = await db.$transaction((tx) => emitNotification(tx, {
+      eventKey: `browser-notification:${id}:${tenantId}`,
+      tenantId,
+      category: "SHIPMENT",
+      kind: "SHIPMENT_BOOKED",
+      title: "Shipment booked",
+      body: "Your browser fixture shipment is ready.",
+      link: "/app/shipments",
+      userIds: [owner.userId],
+    }));
+    const queued = await db.billingJob.findUniqueOrThrow({ where: { dedupeKey: `notification-event:${event.id}` } });
+    const job = await claimJob(db, new Date(), queued.id, "NOTIFICATION_DISPATCH");
+    if (!job || !(await runNotificationDispatch(db, job)).ok) throw new Error("The notification fixture job did not complete.");
   } else if (action === "courier-ready") {
     const tenantId = process.argv[4];
     if (!tenantId || !/^[0-9a-f-]{36}$/.test(tenantId) || process.env.COURIER_BROWSER_FIXTURE !== "1") throw new Error("Enable the loopback courier fixture first.");
@@ -129,6 +147,23 @@ try {
     });
     const checkouts = await db.billingCheckout.findMany({ where: { tenantId: { in: tenants.map((tenant) => tenant.id) } },
       select: { id: true }, take: 100 });
+    const notificationEvents = await db.notificationEvent.findMany({ where: { tenantId: { in: tenants.map((tenant) => tenant.id) } }, select: { id: true } });
+    const notificationEmails = await db.notificationEmail.findMany({ where: { tenantId: { in: tenants.map((tenant) => tenant.id) } }, select: { id: true } });
+    await db.notificationDeliveryEvent.deleteMany({ where: { emailId: { in: notificationEmails.map((row) => row.id) } } });
+    await db.billingJob.deleteMany({ where: { OR: [
+      { subjectId: { in: notificationEvents.map((row) => row.id) } },
+      { subjectId: { in: notificationEmails.map((row) => row.id) } },
+    ] } });
+    await db.notificationEmail.deleteMany({ where: { id: { in: notificationEmails.map((row) => row.id) } } });
+    await db.notification.deleteMany({ where: { eventId: { in: notificationEvents.map((row) => row.id) } } });
+    await db.notificationPreference.deleteMany({ where: { tenantId: { in: tenants.map((tenant) => tenant.id) } } });
+    await db.notificationEvent.deleteMany({ where: { id: { in: notificationEvents.map((row) => row.id) } } });
+    const supportEvents = await db.notificationEvent.findMany({ where: { kind: "SUPPORT_CASE_UPDATE" }, select: { id: true } });
+    if (supportEvents.length) {
+      const supportEventIds = supportEvents.map((row) => row.id);
+      await db.billingJob.deleteMany({ where: { subjectId: { in: supportEventIds } } });
+      await db.notificationEvent.deleteMany({ where: { id: { in: supportEventIds } } });
+    }
     const events = checkouts.length ? await db.billingWebhook.findMany({ where: { OR: checkouts.map((row) => ({
       providerEventId: { startsWith: `browser_${row.id}_` },
     })) }, select: { id: true }, take: 100 }) : [];

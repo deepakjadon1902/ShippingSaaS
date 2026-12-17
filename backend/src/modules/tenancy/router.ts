@@ -9,6 +9,11 @@ import { verifiedAdapters } from "../shipments/providers.js";
 import { mountShipments } from "../shipments/router.js";
 import { mountTracking } from "../tracking/router.js";
 import { mountLabels } from "../labels/router.js";
+import { mountDashboard } from "../dashboard/router.js";
+import { mountTenantFinancial } from "../financial/router.js";
+import { mountTenantNotifications } from "../notifications/router.js";
+import { mountTenantSupport } from "../support/router.js";
+import { mountTenantSettings } from "../settings/router.js";
 import type { LabelVault } from "../labels/storage.js";
 import { z } from "zod";
 import { enforceSessionMutationCsrf, requireAuthenticatedSession } from "../../middleware/auth-boundary.js";
@@ -17,8 +22,9 @@ import { email, opaque, validate } from "../auth/validation.js";
 import { Businesses } from "./businesses.js";
 import { actor, empty, id, pagination } from "./http.js";
 import { checkPermission, type TenantPermission } from "./permissions.js";
-import { TenantScope, type VerifiedTenant } from "./scope.js";
+import { pageOf, TenantScope, type VerifiedTenant } from "./scope.js";
 import { Team } from "./team.js";
+import { businessProfileInput } from "../settings/validation.js";
 
 const phone = z.string().trim().regex(/^\+?[0-9 .()-]{8,24}$/)
   .transform((value) => value.replace(/[ .()-]/g, ""))
@@ -26,11 +32,13 @@ const phone = z.string().trim().regex(/^\+?[0-9 .()-]{8,24}$/)
 const newBusiness = z.strictObject({
   name: z.string().trim().min(2).max(160), contactEmail: email.nullable().optional(), contactPhone: phone.nullable().optional(),
 });
-const profile = newBusiness.partial().refine((input) => Object.keys(input).length > 0, "Enter a change.");
+const profile = businessProfileInput;
 const roles = z.enum(["OWNER", "MANAGER", "OPERATOR", "VIEWER"]);
 const invite = z.strictObject({ email, role: roles.exclude(["OWNER"]) });
 const memberChanges = z.strictObject({ role: roles.optional(), status: z.enum(["ACTIVE", "SUSPENDED"]).optional() })
-  .refine((input) => Object.keys(input).length > 0, "Enter a change.");
+  .extend({ reason: z.string().trim().min(1).max(240).optional() })
+  .refine((input) => input.role !== undefined || input.status !== undefined, "Enter a change.");
+const membershipReason = z.strictObject({ reason: z.string().trim().min(1).max(240).optional() });
 
 function tenantContext(res: Response) { return res.locals.verifiedTenant as VerifiedTenant; }
 
@@ -87,12 +95,17 @@ export function createTenantRouter(scope: TenantScope, session: RequestHandler, 
   mountShipments(scoped, scope, courier);
   mountTracking(scoped, scope, courier);
   mountLabels(scoped, scope, { courier, vault: labelStorage });
+  mountDashboard(scoped, scope);
+  mountTenantFinancial(scoped, scope);
+  mountTenantNotifications(scoped, scope);
+  mountTenantSupport(scoped, scope);
+  mountTenantSettings(scoped, scope, requireTenant);
   scoped.get("/", async (req, res) => {
     validate(empty, req.query);
     const current = await scope.read(actor(res), tenantContext(res).tenant.id, "tenant.read", async (_db, verified) => verified);
     res.json({ data: current });
   });
-  scoped.patch("/", requireTenant("tenant.update"), async (req, res) => {
+  scoped.patch("/", requireTenant("settings.business.manage"), async (req, res) => {
     validate(empty, req.query);
     res.json({ data: await businesses.update(actor(res), tenantContext(res).tenant.id, validate(profile, req.body)) });
   });
@@ -112,9 +125,18 @@ export function createTenantRouter(scope: TenantScope, session: RequestHandler, 
   });
   scoped.delete("/members/:userId", requireTenant("members.remove"), async (req, res) => {
     validate(empty, req.query);
-    validate(empty, req.body ?? {});
-    await team.remove(actor(res), tenantContext(res).tenant.id, validate(id, req.params.userId));
+    const { reason } = validate(membershipReason, req.body ?? {});
+    await team.remove(actor(res), tenantContext(res).tenant.id, validate(id, req.params.userId), reason);
     res.status(204).end();
+  });
+  scoped.get("/audit", requireTenant("audit.read"), async (req, res) => {
+    const query = validate(pagination, req.query);
+    res.json({ data: await scope.read(actor(res), tenantContext(res).tenant.id, "audit.read", async (db) => {
+      const rows = await db.tenantAuditEvent.findMany({ where: { tenantId: tenantContext(res).tenant.id, ...(query.cursor ? { id: { lt: query.cursor } } : {}) },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: query.limit + 1,
+        select: { id: true, action: true, actorId: true, requestId: true, detail: true, createdAt: true, actor: { select: { name: true, email: true } } } });
+      return pageOf(rows, query.limit, (row) => row.id);
+    }) });
   });
   scoped.get("/invitations", requireTenant("members.invite"), async (req, res) => {
     res.json({ data: await team.invitations(actor(res), tenantContext(res).tenant.id, validate(pagination, req.query)) });

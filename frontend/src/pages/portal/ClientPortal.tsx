@@ -1,7 +1,8 @@
 import { Building2, ClipboardList } from "lucide-react";
-import { Link } from "react-router";
+import { lazy, Suspense } from "react";
+import { Link, useParams } from "react-router";
 import { useActiveBusiness, useBusinessList, useSwitchBusiness } from "../business/queries";
-import { BusinessProfile } from "../business/BusinessDetails";
+import { MerchantSettings } from "../settings/MerchantSettings";
 import { Invitations, Team } from "../business/Team";
 import { roleNames, statusNames } from "../business/shared";
 import type { AccountIdentity } from "@/services/auth-api";
@@ -18,6 +19,11 @@ import { BookShipment, OperationDetail, ReadyToShip } from "../shipments/Shipmen
 import { ShipmentActivity, ShipmentDetail, ShipmentList } from "../shipments/Shipments";
 import { TrackingDetail, TrackingList } from "../shipments/Tracking";
 import { LabelsWorkspace } from "../shipments/Labels";
+import { FinancialWorkspace } from "../financial/FinancialWorkspace";
+import { NotificationBell } from "./NotificationBell";
+import { SupportDetail, SupportWorkspace } from "../support/SupportWorkspace";
+
+const OperationalDashboard = lazy(async () => ({ default: (await import("../dashboard/OperationalDashboard")).OperationalDashboard }));
 
 function PersonProfile({ account }: { account: AccountIdentity }) {
   return <PortalMessage title="Account details">
@@ -30,6 +36,9 @@ function PersonProfile({ account }: { account: AccountIdentity }) {
 }
 
 function Overview({ context }: { context: TenantContext }) {
+  if (context.permissions.includes("reports.read")) return <Suspense fallback={<p role="status">Loading dashboard…</p>}>
+    <OperationalDashboard context={context} />
+  </Suspense>;
   return <div className="portal-overview">
     <section className="portal-highlight">
       <Building2 aria-hidden size={22} />
@@ -42,12 +51,13 @@ function Overview({ context }: { context: TenantContext }) {
     </section>
     <PortalMessage title="Shipping activity">
       <p>{context.tenant.status === "PENDING" ? "Your business is pending activation. You can set up your profile and team." :
-        "Operational information will appear when shipment and tracking services are enabled."}</p>
+        "Operational analytics are unavailable for this business’s current access."}</p>
     </PortalMessage>
   </div>;
 }
 
 function WorkspacePage({ page, account, context }: { page: PortalPage; account: AccountIdentity; context: TenantContext | null }) {
+  const params = useParams();
   if (page.path === "profile") return <PersonProfile account={account} />;
   if (!context) return <PortalMessage title="Choose an active business">
     <p>Select an available business from the switcher, or open your business list to create a workspace.</p>
@@ -55,9 +65,12 @@ function WorkspacePage({ page, account, context }: { page: PortalPage; account: 
   </PortalMessage>;
   if (page.permission && !context.permissions.includes(page.permission)) return <AccessDenied back="/app" />;
   if (!page.path) return <Overview context={context} />;
-  if (page.path === "settings") return <div className="tenant-tools"><BusinessProfile context={context} /></div>;
+  if (page.path === "settings") return <MerchantSettings context={context} />;
   if (page.path === "onboarding") return <OwnerOnboarding id={context.tenant.id} />;
   if (page.path === "billing") return <OwnerBilling id={context.tenant.id} />;
+  if (page.path === "financial") return <FinancialWorkspace tenant={context.tenant.id} />;
+  if (page.path === "support") return <SupportWorkspace context={context} />;
+  if (page.path === "support/:caseId") return <SupportDetail tenantId={context.tenant.id} caseId={params.caseId ?? ""} />;
   if (page.path === "orders") return <OrderDirectory context={context} />;
   if (page.path === "orders/new") return <OrderScreen context={context} mode="new" />;
   if (page.path === "orders/:orderId") return <OrderScreen context={context} mode="view" />;
@@ -72,7 +85,7 @@ function WorkspacePage({ page, account, context }: { page: PortalPage; account: 
   if (page.path === "create-shipment") return <ReadyToShip tenant={context.tenant.id} canBook={context.permissions.includes("shipments.book")} />;
   if (page.path === "create-shipment/:orderId") return <BookShipment tenant={context.tenant.id} />;
   if (page.path === "shipment-activity") return <ShipmentActivity tenant={context.tenant.id} />;
-  if (page.path === "shipment-activity/:operationId") return <OperationDetail tenant={context.tenant.id} />;
+  if (page.path === "shipment-activity/:operationId") return <OperationDetail tenant={context.tenant.id} canReadLabels={context.permissions.includes("labels.read")} />;
   if (page.path === "team") return <div className="tenant-tools portal-overview">
     <Team context={context} />
     {context.permissions.includes("members.invite") && <Invitations context={context} />}
@@ -93,7 +106,7 @@ function ClientWorkspace({ account, page }: { account: AccountIdentity; page: Po
   const nav = clientPages.filter((item) => !item.permission || context?.permissions.includes(item.permission));
   const role = context ? roleNames[context.role] : "Client account";
   return <PortalShell account={account} identity={role} pages={nav} selected={page.label} controls={
-      <div className="workspace-switch">
+      <><div className="workspace-switch">
         <label htmlFor="workspace-business"><Building2 size={16} aria-hidden /> Business</label>
         <select id="workspace-business" value={context?.tenant.id ?? ""} disabled={switchBusiness.isPending || list.isPending || !!list.error}
           onChange={(event) => { if (event.target.value) switchBusiness.mutate(event.target.value); }}>
@@ -104,7 +117,7 @@ function ClientWorkspace({ account, page }: { account: AccountIdentity; page: Po
           </option>)}
         </select>
         <Link to="/businesses" className="manage-business-link">Manage<span> businesses</span></Link>
-      </div>
+      </div>{context && <NotificationBell tenant={context.tenant.id} />}</>
     }>
     {list.error && <PortalFailure error={list.error} retry={() => { void list.refetch(); }} />}
     {switchBusiness.error && <PortalFailure error={switchBusiness.error} />}
