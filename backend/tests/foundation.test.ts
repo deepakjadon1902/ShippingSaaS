@@ -30,6 +30,8 @@ test("validates hosted environment configuration and parses an encoded database 
   const local = parseEnv({});
   assert.equal(local.port, 5000);
   assert.deepEqual([...local.allowedOrigins], ["http://localhost:8080", "http://127.0.0.1:8080"]);
+  const localDatabase = parseEnv({ APP_ENV: "test", DATABASE_URL: "mysql://app:placeholder@127.0.0.1:3307/shipping_test" }).database;
+  assert.equal(localDatabase?.connectionLimit, 4, "Keep enough database connections for concurrent page queries.");
   assert.equal(parseAuthEnv({}, local).frontendOrigin, "http://127.0.0.1:8080");
   assert.throws(() => parseEnv({ NODE_ENV: "production" }), /require ALLOWED_ORIGINS and DATABASE_URL/);
   assert.throws(() => parseEnv({ PORT: "0" }), /Invalid environment variables: PORT/);
@@ -81,6 +83,25 @@ test("readiness distinguishes schema and workers without exposing diagnostics", 
   assert.equal(tracking.status, 503);
   assert.equal((await tracking.json()).error.code, "WORKER_UNAVAILABLE");
   assert.equal((await fetch(base + "/worker?queue=other")).status, 422);
+});
+
+test("database pool failures return a safe retryable API error", async (t) => {
+  const app = express();
+  app.get("/database", () => {
+    throw Object.assign(new Error("connector diagnostic must stay private"), { code: "P2039" });
+  });
+  app.use(errorHandler(createLogger(config)));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const response = await fetch(`http://127.0.0.1:${address.port}/database`);
+  assert.equal(response.status, 503);
+  const payload = await response.json();
+  assert.equal(payload.error.code, "DATABASE_UNAVAILABLE");
+  assert.equal(payload.error.message, "The database is temporarily unavailable. Please try again.");
+  assert.equal(payload.error.requestId, undefined);
 });
 
 test("prepares a host-only production session cookie and a local HTTP policy", () => {

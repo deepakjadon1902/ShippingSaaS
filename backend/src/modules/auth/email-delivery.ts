@@ -11,11 +11,35 @@ export interface AuthMailer {
   send(email: AuthEmail): Promise<"accepted" | "unavailable">;
 }
 
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character] ?? character);
+}
+
+function messageCopy(purpose: AuthEmail["purpose"]) {
+  return purpose === "verification"
+    ? {
+      subject: "Verify your BrajMart Shipping email",
+      heading: "Verify your email address",
+      intro: "Confirm your email to finish setting up your BrajMart Shipping account.",
+      action: "Verify email address",
+    }
+    : {
+      subject: "Reset your BrajMart Shipping password",
+      heading: "Reset your password",
+      intro: "Use the secure link below to choose a new password for your BrajMart Shipping account.",
+      action: "Reset password",
+    };
+
+}
+
 export function createAuthMailer(config: AuthConfig["mail"]): AuthMailer {
   if (!config) return { send: async () => "unavailable" };
   return {
     async send({ to, purpose, link, reference }) {
-      const verification = purpose === "verification";
+      const copy = messageCopy(purpose);
+      const safeLink = escapeHtml(link);
       const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         redirect: "error",
@@ -28,12 +52,36 @@ export function createAuthMailer(config: AuthConfig["mail"]): AuthMailer {
         body: JSON.stringify({
           from: config.from,
           to: [to],
-          subject: verification ? "Verify your BrajMart Shipping email" : "Reset your BrajMart Shipping password",
+          subject: copy.subject,
           text: [
-            verification ? "Verify your email address for BrajMart Shipping." : "Open the link to choose a new password.",
+            copy.intro,
             link,
             "If you did not request this email, you can ignore it.",
           ].join("\n\n"),
+          html: `<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+  <body style="margin:0;background:#f1f5f9;color:#0f172a;font-family:Arial,Helvetica,sans-serif;line-height:1.6">
+    <div style="padding:32px 16px">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #dbe4ee;border-radius:16px;overflow:hidden">
+        <div style="padding:24px 32px;background:#0f172a;color:#ffffff">
+          <div style="font-size:20px;font-weight:700;letter-spacing:.2px"><a href="${safeLink}" style="color:#ffffff;text-decoration:none">BrajMart Shipping</a></div>
+          <div style="margin-top:4px;color:#99f6e4;font-size:13px">Reliable shipping operations for your business</div>
+        </div>
+        <div style="padding:32px">
+          <h1 style="margin:0 0 12px;font-size:26px;line-height:1.25;color:#0f172a">${copy.heading}</h1>
+          <p style="margin:0 0 24px;color:#475569">${copy.intro}</p>
+          <p style="margin:0 0 28px"><a href="${safeLink}" style="display:inline-block;padding:13px 22px;border-radius:8px;background:#14b8a6;color:#ffffff;font-weight:700;text-decoration:none">${copy.action}</a></p>
+          <p style="margin:0 0 8px;color:#64748b;font-size:13px">This secure link expires automatically. If the button does not work, open the verification page from this link:</p>
+          <p style="margin:0;word-break:break-all;font-size:13px"><a href="${safeLink}" style="color:#0f766e">Open BrajMart Shipping</a></p>
+        </div>
+        <div style="padding:18px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px">
+          If you did not request this email, you can safely ignore it.
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`,
         }),
       });
       await response.body?.cancel();

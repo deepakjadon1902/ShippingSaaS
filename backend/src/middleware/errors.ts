@@ -12,6 +12,12 @@ export const notFound: RequestHandler = (_req, _res, next) => {
   next(new ApiError(404, "NOT_FOUND", "This API route was not found."));
 };
 
+function databaseErrorCode(error: unknown) {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
 export function errorHandler(logger: Logger): ErrorRequestHandler {
   return (error: unknown, _req, res, next) => {
     if (res.headersSent) {
@@ -29,6 +35,8 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
       failure = new ApiError(413, "PAYLOAD_TOO_LARGE", "The request body exceeds the size limit.");
     } else if (type === "encoding.unsupported" || type === "charset.unsupported") {
       failure = new ApiError(415, "UNSUPPORTED_BODY", "The request body encoding is unsupported.");
+    } else if (["P2024", "P2028", "P2039", "ER_ACCESS_DENIED_ERROR"].includes(databaseErrorCode(error) ?? "")) {
+      failure = new ApiError(503, "DATABASE_UNAVAILABLE", "The database is temporarily unavailable. Please try again.");
     } else {
       failure = new ApiError(500, "INTERNAL_ERROR", "The server could not complete the request.");
     }
