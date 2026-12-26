@@ -115,6 +115,7 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
         subject: code === "new-account" ? "google-new-fixture" + incomingGoogle : "google-owner-fixture" + owner,
         email: code === "new-account" ? incomingGoogle : owner,
         name: "Google Fixture",
+        verifiedEmail: true,
         verifiedOwner: code !== "new-account",
       };
     },
@@ -268,7 +269,7 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
     assert.ok(Number(blocked.headers.get("Retry-After")) > 0);
   });
 
-  await t.test("rejects wrong and replayed OAuth state and blocks email-only account linking", async () => {
+  await t.test("rejects wrong and replayed OAuth state and securely links a verified email account", async () => {
     const attempt = await client.call("/google");
     assert.equal(attempt.status, 302);
     const state = new URL(attempt.headers.get("Location") ?? "").searchParams.get("state");
@@ -286,8 +287,9 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
     assert.ok(collisionState && collisionBinding);
     const collision = await client.call(`/google/callback?state=${collisionState}&code=existing`);
     assert.equal(collision.status, 303);
-    assert.equal(collision.headers.get("Location"), `${origin}/login?error=google_link_required`);
-    assert.equal(await database.oAuthAccount.count({ where: { userId: await ownerId() } }), 0);
+    assert.equal(collision.headers.get("Location"), `${origin}/onboarding/start`);
+    assert.equal(await database.oAuthAccount.count({ where: { userId: await ownerId() } }), 1);
+    assert.equal((await (await client.call("/me")).json()).data.id, await ownerId());
     const replay = await client.call(`/google/callback?state=${collisionState}&code=existing`, undefined, {
       Cookie: `__Host-brajmart_oauth=${collisionBinding}`,
     });

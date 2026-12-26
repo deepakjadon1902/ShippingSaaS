@@ -10,7 +10,15 @@ import type { ActiveSession } from "./sessions.js";
 import { email as emailSchema } from "./validation.js";
 
 interface Challenge { state: string; nonce: string; verifier: string }
-interface GoogleIdentity { subject: string; email: string; name: string; verifiedOwner: boolean }
+interface GoogleIdentity {
+  subject: string;
+  email: string;
+  name: string;
+  /** The provider verified the email claim in the ID token. */
+  verifiedEmail: boolean;
+  /** The email belongs to Gmail or a verified Google Workspace domain. */
+  verifiedOwner: boolean;
+}
 
 export interface GoogleProvider {
   authorizationUrl(challenge: Challenge): string;
@@ -49,6 +57,7 @@ export function createGoogleProvider(config: NonNullable<AuthConfig["google"]>):
         subject: claims.sub,
         email: email.data,
         name: claims.name?.trim().slice(0, 100) || "BrajMart account",
+        verifiedEmail: true,
         verifiedOwner: domain === "gmail.com" || Boolean(claims.hd && domain === claims.hd.toLowerCase()),
       };
     },
@@ -138,6 +147,7 @@ export class GoogleFlow {
           select: { userId: true },
         });
         let userId = existing?.userId;
+        let createdUser = false;
         if (userId) {
           if (!await lockUser(tx, userId)) throw googleFailed();
           if (adminOnly && !await tx.platformRoleGrant.findUnique({ where: { userId }, select: { userId: true } })) {
@@ -145,20 +155,33 @@ export class GoogleFlow {
           }
         } else {
           const collision = await tx.user.findUnique({ where: { email: profile.email }, select: { id: true } });
-          if (collision) throw linkRequired();
-          if (adminOnly) throw adminRequired();
-          const user = await tx.user.create({
-            data: {
-              email: profile.email, name: profile.name, emailVerifiedAt: profile.verifiedOwner ? new Date() : null,
-              oauthAccounts: { create: { provider: "google", subject } },
-            },
-            select: { id: true },
-          });
-          userId = user.id;
+          if (collision) {
+            // Google ID tokens are accepted only after email_verified has been
+            // validated above. Keep this guard here as a second boundary so a
+            // custom provider can never merge an unverified email account.
+            if (!profile.verifiedEmail) throw linkRequired();
+            userId = collision.id;
+            if (!await lockUser(tx, userId)) throw googleFailed();
+            if (adminOnly && !await tx.platformRoleGrant.findUnique({ where: { userId }, select: { userId: true } })) {
+              throw adminRequired();
+            }
+            await tx.oAuthAccount.create({ data: { provider: "google", subject, userId } });
+          } else {
+            if (adminOnly) throw adminRequired();
+            const user = await tx.user.create({
+              data: {
+                email: profile.email, name: profile.name, emailVerifiedAt: profile.verifiedOwner ? new Date() : null,
+                oauthAccounts: { create: { provider: "google", subject } },
+              },
+              select: { id: true },
+            });
+            userId = user.id;
+            createdUser = true;
+          }
         }
         const session = await this.credentials.sessions.issue(tx, userId, current, true);
         await audit(tx, request, "GOOGLE_LOGIN", "SUCCESS", userId);
-        return { ...session, verifyUserId: !existing && !profile.verifiedOwner ? userId : undefined };
+        return { ...session, verifyUserId: createdUser && !profile.verifiedOwner ? userId : undefined };
       });
     } catch (error) {
       if (uniqueConflict(error)) throw linkRequired();
