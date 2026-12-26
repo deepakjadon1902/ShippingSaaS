@@ -153,7 +153,7 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
     assert.match(cookie, /^__Host-brajmart_csrf=/);
     assert.match(cookie, /HttpOnly/);
     assert.match(cookie, /Secure/);
-    assert.match(cookie, /SameSite=Lax/);
+    assert.match(cookie, /SameSite=None/);
     assert.doesNotMatch(cookie, /Domain=/i);
   });
 
@@ -200,7 +200,7 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
     assert.equal(login.status, 204);
     const first = client.values.get(sessionName);
     assert.ok(first);
-    assert.match(login.headers.getSetCookie().join(";"), /__Host-brajmart_session=[A-Za-z0-9_-]{43}; Path=\/; Expires=.*HttpOnly; Secure; SameSite=Lax/);
+    assert.match(login.headers.getSetCookie().join(";"), /__Host-brajmart_session=[A-Za-z0-9_-]{43}; Path=\/; Expires=.*HttpOnly; Secure; SameSite=None/);
     const me = await client.call("/me");
     const { data } = await me.json();
     assert.equal(data.id, await ownerId());

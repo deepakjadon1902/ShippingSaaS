@@ -44,6 +44,11 @@ export const enforceSessionMutationCsrf: RequestHandler = (req, res, next) => {
 export function sessionCookieSettings(secure: boolean): { name: string; options: CookieOptions } {
   return {
     name: secure ? "__Host-brajmart_session" : "brajmart_session",
-    options: { httpOnly: true, secure, sameSite: "lax", path: "/" },
+    // The production frontend and API are hosted on different sites
+    // (Vercel and Render). SameSite=Lax prevents that frontend from sending
+    // the authenticated cookie on its credentialed API requests. Cross-site
+    // cookies are only enabled with Secure, and state-changing requests still
+    // require the existing CORS and CSRF checks.
+    options: { httpOnly: true, secure, sameSite: secure ? "none" : "lax", path: "/" },
   };
 }

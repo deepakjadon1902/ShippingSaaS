@@ -112,7 +112,7 @@ test("database pool failures return a safe retryable API error", async (t) => {
 test("prepares a host-only production session cookie and a local HTTP policy", () => {
   const hosted = sessionCookieSettings(true);
   assert.equal(hosted.name, "__Host-brajmart_session");
-  assert.deepEqual(hosted.options, { httpOnly: true, secure: true, sameSite: "lax", path: "/" });
+  assert.deepEqual(hosted.options, { httpOnly: true, secure: true, sameSite: "none", path: "/" });
   assert.equal(sessionCookieSettings(false).options.secure, false);
 });
 
