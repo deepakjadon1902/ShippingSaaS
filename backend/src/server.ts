@@ -26,7 +26,13 @@ try {
   const config = parseEnv(process.env);
   const authConfig = parseAuthEnv(process.env, config);
   const logger = createLogger(config);
-  const gateway = createCashfree(parseCashfreeEnv(process.env, config.environment));
+  const cashfreeConfig = parseCashfreeEnv(process.env, config.environment);
+  if (!cashfreeConfig && ["CASHFREE_MODE", "CASHFREE_ENVIRONMENT", "CASHFREE_CLIENT_ID", "CASHFREE_APP_ID",
+    "CASHFREE_CLIENT_SECRET", "CASHFREE_SECRET_KEY", "CASHFREE_WEBHOOK_SECRET", "CASHFREE_RETURN_URL",
+    "CASHFREE_LIVE_ENABLED"].some((name) => Boolean(process.env[name]))) {
+    logger.warn("Cashfree billing is disabled because its environment configuration is incomplete or incompatible.");
+  }
+  const gateway = createCashfree(cashfreeConfig);
   const importLimits = ordersEnv(process.env);
   const courierConfig = courierRegistry(config.environment === "production" ? "LIVE" : "SANDBOX", process.env);
   const courier = courierRuntime(courierConfig.registry, config.environment, process.env, logger, courierConfig.platformSecrets);

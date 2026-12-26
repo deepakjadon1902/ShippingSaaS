@@ -62,8 +62,8 @@ test("hosted auth rejects absent or invalid secrets and live payment activation 
     CASHFREE_WEBHOOK_SECRET: "synthetic-webhook-test" };
   assert.equal(parseCashfreeEnv(live, "production"), undefined);
   assert.equal(parseCashfreeEnv(live, "staging"), undefined);
-  assert.throws(() => parseCashfreeEnv({ CASHFREE_LIVE_ENABLED: "true" }, "production"), /explicitly configured/);
-  assert.throws(() => parseCashfreeEnv({ ...live, CASHFREE_LIVE_ENABLED: "true" }, "staging"), /explicitly configured/);
+  assert.equal(parseCashfreeEnv({ CASHFREE_LIVE_ENABLED: "true" }, "production"), undefined);
+  assert.equal(parseCashfreeEnv({ ...live, CASHFREE_LIVE_ENABLED: "true" }, "staging"), undefined);
 });
 
 test("readiness distinguishes schema and workers without exposing diagnostics", async (t) => {

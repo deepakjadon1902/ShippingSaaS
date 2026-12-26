@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { ConfigurationError, type AppConfig } from "../../config/env.js";
+import type { AppConfig } from "../../config/env.js";
 import { ApiError } from "../../middleware/errors.js";
 
 /** Cashfree order IDs accept only letters, numbers, hyphens and underscores. */
@@ -89,9 +89,11 @@ export function parseCashfreeEnv(source: NodeJS.ProcessEnv, environment: AppConf
   const rawMode = (source.CASHFREE_MODE || source.CASHFREE_ENVIRONMENT || "").trim().toLowerCase();
   const mode = rawMode === "live" ? "production" : rawMode === "test" ? "sandbox" : rawMode;
   const liveEnabled = (source.CASHFREE_LIVE_ENABLED || "false").trim().toLowerCase();
-  if (!["true", "false"].includes(liveEnabled) || (liveEnabled === "true" && (environment !== "production" || mode !== "production"))) {
-    throw new ConfigurationError("CASHFREE_LIVE_ENABLED requires an explicitly configured production Cashfree gateway.");
-  }
+  // Payment configuration is optional for the rest of the API. A malformed or
+  // mismatched Cashfree configuration must disable billing, not crash the
+  // authentication, health, and operational endpoints during process startup.
+  if (!["true", "false"].includes(liveEnabled)) return undefined;
+  if (liveEnabled === "true" && (environment !== "production" || mode !== "production")) return undefined;
   const schema = z.strictObject({
     mode: z.enum(["sandbox", "production"]),
     clientId: z.string().min(4).max(256),
@@ -112,10 +114,7 @@ export function parseCashfreeEnv(source: NodeJS.ProcessEnv, environment: AppConf
   };
   if (![values.clientId, values.clientSecret, source.CASHFREE_WEBHOOK_SECRET, values.returnUrl].some(Boolean)) return undefined;
   const result = schema.safeParse(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value || undefined])));
-  const rejectConfiguration = () => {
-    if (liveEnabled === "true") throw new ConfigurationError("The Cashfree environment is incomplete or incompatible with this application environment.");
-    return undefined;
-  };
+  const rejectConfiguration = () => undefined;
   if (!result.success) return rejectConfiguration();
   if ((result.data.mode === "production") !== (environment === "production")) return rejectConfiguration();
   return result.data.mode === "production" && liveEnabled !== "true" ? undefined : result.data;
