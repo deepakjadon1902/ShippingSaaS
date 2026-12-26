@@ -61,7 +61,7 @@ test("hosted auth rejects absent or invalid secrets and live payment activation 
   const live = { CASHFREE_MODE: "production", CASHFREE_CLIENT_ID: "cashfree_fixture", CASHFREE_CLIENT_SECRET: "synthetic-payment-test",
     CASHFREE_WEBHOOK_SECRET: "synthetic-webhook-test" };
   assert.equal(parseCashfreeEnv(live, "production"), undefined);
-  assert.throws(() => parseCashfreeEnv(live, "staging"), /incompatible/);
+  assert.equal(parseCashfreeEnv(live, "staging"), undefined);
   assert.throws(() => parseCashfreeEnv({ CASHFREE_LIVE_ENABLED: "true" }, "production"), /explicitly configured/);
   assert.throws(() => parseCashfreeEnv({ ...live, CASHFREE_LIVE_ENABLED: "true" }, "staging"), /explicitly configured/);
 });

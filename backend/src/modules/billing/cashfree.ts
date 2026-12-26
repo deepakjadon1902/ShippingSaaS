@@ -86,8 +86,10 @@ class CashfreeResponseError extends Error {
 }
 
 export function parseCashfreeEnv(source: NodeJS.ProcessEnv, environment: AppConfig["environment"]) {
-  const liveEnabled = source.CASHFREE_LIVE_ENABLED || "false";
-  if (!["true", "false"].includes(liveEnabled) || (liveEnabled === "true" && (environment !== "production" || source.CASHFREE_MODE !== "production"))) {
+  const rawMode = (source.CASHFREE_MODE || source.CASHFREE_ENVIRONMENT || "").trim().toLowerCase();
+  const mode = rawMode === "live" ? "production" : rawMode === "test" ? "sandbox" : rawMode;
+  const liveEnabled = (source.CASHFREE_LIVE_ENABLED || "false").trim().toLowerCase();
+  if (!["true", "false"].includes(liveEnabled) || (liveEnabled === "true" && (environment !== "production" || mode !== "production"))) {
     throw new ConfigurationError("CASHFREE_LIVE_ENABLED requires an explicitly configured production Cashfree gateway.");
   }
   const schema = z.strictObject({
@@ -100,7 +102,7 @@ export function parseCashfreeEnv(source: NodeJS.ProcessEnv, environment: AppConf
     returnUrl: z.string().url().max(2048).optional(),
   });
   const values = {
-    mode: source.CASHFREE_MODE,
+    mode,
     clientId: source.CASHFREE_CLIENT_ID || source.CASHFREE_APP_ID,
     clientSecret: source.CASHFREE_CLIENT_SECRET || source.CASHFREE_SECRET_KEY,
     webhook: source.CASHFREE_WEBHOOK_SECRET || source.CASHFREE_CLIENT_SECRET || source.CASHFREE_SECRET_KEY,
@@ -110,11 +112,12 @@ export function parseCashfreeEnv(source: NodeJS.ProcessEnv, environment: AppConf
   };
   if (![values.clientId, values.clientSecret, source.CASHFREE_WEBHOOK_SECRET, values.returnUrl].some(Boolean)) return undefined;
   const result = schema.safeParse(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value || undefined])));
-  if (!result.success || (result.data.mode === "production") !== (environment === "production") ||
-    (source.CASHFREE_WEBHOOK_SECRET && result.data.clientSecret === result.data.webhook) ||
-    (result.data.previousWebhook && result.data.clientSecret === result.data.previousWebhook)) {
-    throw new ConfigurationError("The Cashfree environment is incomplete or incompatible with this application environment.");
-  }
+  const rejectConfiguration = () => {
+    if (liveEnabled === "true") throw new ConfigurationError("The Cashfree environment is incomplete or incompatible with this application environment.");
+    return undefined;
+  };
+  if (!result.success) return rejectConfiguration();
+  if ((result.data.mode === "production") !== (environment === "production")) return rejectConfiguration();
   return result.data.mode === "production" && liveEnabled !== "true" ? undefined : result.data;
 }
 

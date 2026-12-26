@@ -8,6 +8,9 @@ test("Cashfree configuration stays disabled until credentials are complete and l
   const sandbox = parseCashfreeEnv({ CASHFREE_MODE: "sandbox", CASHFREE_CLIENT_ID: "app_fixture",
     CASHFREE_CLIENT_SECRET: "secret_fixture_123", CASHFREE_WEBHOOK_SECRET: "webhook_fixture_123" }, "test");
   assert.equal(sandbox?.mode, "sandbox");
+  const standardCashfree = parseCashfreeEnv({ CASHFREE_ENVIRONMENT: "test", CASHFREE_CLIENT_ID: "app_fixture",
+    CASHFREE_CLIENT_SECRET: "secret_fixture_123", CASHFREE_WEBHOOK_SECRET: "secret_fixture_123" }, "test");
+  assert.equal(standardCashfree?.webhook, "secret_fixture_123");
   assert.equal(parseCashfreeEnv({ CASHFREE_MODE: "production", CASHFREE_CLIENT_ID: "app_fixture",
     CASHFREE_CLIENT_SECRET: "secret_fixture_123", CASHFREE_WEBHOOK_SECRET: "webhook_fixture_123" }, "production"), undefined);
 });
