@@ -2,18 +2,22 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { tenantApi, type TenantContext } from "@/services/tenant-api";
 import { activeQuery, businessQuery, detailQuery } from "./shared";
 
+const workspaceStaleTime = 30_000;
+const workspaceCacheTime = 5 * 60_000;
+
 export function useBusinessList(enabled = true) {
   return useInfiniteQuery({
     queryKey: [...businessQuery, "list"], initialPageParam: undefined as string | undefined,
     queryFn: ({ signal, pageParam }) => tenantApi.list(signal, pageParam),
-    getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0, refetchOnWindowFocus: "always", enabled,
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    staleTime: workspaceStaleTime, gcTime: workspaceCacheTime, refetchOnWindowFocus: false, enabled,
   });
 }
 
 export function useActiveBusiness(enabled = true) {
   return useQuery({
     queryKey: activeQuery, queryFn: ({ signal }) => tenantApi.active(signal),
-    gcTime: 0, refetchOnWindowFocus: "always", enabled,
+    staleTime: workspaceStaleTime, gcTime: workspaceCacheTime, refetchOnWindowFocus: false, enabled,
   });
 }
 
