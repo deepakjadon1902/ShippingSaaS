@@ -10,6 +10,9 @@ import { cn } from "@/utils/cn";
 export function AuthLayout({ title, help, children, footer }: {
   title: string; help?: string; children: ReactNode; footer?: ReactNode;
 }) {
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0 });
+  }, []);
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#f6f9f8] text-[#102632]">
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_8%_0%,rgba(31,203,180,0.12),transparent_26%),radial-gradient(circle_at_94%_92%,rgba(220,238,234,0.7),transparent_32%)]" />

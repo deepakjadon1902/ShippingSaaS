@@ -11,9 +11,9 @@ function ConnectGoogle() {
   const options = useQuery({ queryKey: ["auth", "capabilities"], queryFn: ({ signal }) => authApi.capabilities(signal) });
   const form = useAuthForm({ password: "" });
   if (!options.data?.googleEnabled) return null;
-  return <details className="rounded-lg border border-slate-700 px-4 py-3">
-    <summary className="cursor-pointer font-semibold">Connect Google</summary>
-    <p className="my-3 text-sm text-slate-300">Confirm your password and choose the Google account with this email address.</p>
+  return <details className="rounded-xl border border-[#dce7e4] bg-[#f8fbfa] px-4 py-3 text-[#102632]">
+    <summary className="cursor-pointer font-semibold text-[#102632]">Connect Google</summary>
+    <p className="my-3 text-sm text-[#607177]">Confirm your password and choose the Google account with this email address.</p>
     <form className="space-y-3" onSubmit={form.submit(async ({ password }) => {
       const { authorizationUrl } = await authApi.connectGoogle(password);
       window.location.assign(authorizationUrl);
@@ -83,17 +83,17 @@ export function Account() {
     </div>}
     {profile.data && <div className="space-y-5">
       {search.get("error") === "google_failed" && <Notice error>Google could not be connected. You can try again.</Notice>}
-      <dl className="grid gap-4 rounded-lg border border-slate-700 bg-slate-900 p-4 text-sm sm:grid-cols-2">
-        <div><dt className="text-slate-400">Name</dt><dd className="mt-1 break-words font-medium">{profile.data.name}</dd></div>
-        <div><dt className="text-slate-400">Email address</dt><dd className="mt-1 break-words font-medium">{profile.data.email}</dd></div>
+      <dl className="grid gap-4 rounded-xl border border-[#243f4b] bg-[#102832] p-4 text-sm sm:grid-cols-2">
+        <div><dt className="text-slate-300">Name</dt><dd className="mt-1 break-words font-semibold text-white">{profile.data.name}</dd></div>
+        <div><dt className="text-slate-300">Email address</dt><dd className="mt-1 break-words font-semibold text-white">{profile.data.email}</dd></div>
         {profile.data.businessName && <div className="sm:col-span-2">
-          <dt className="text-slate-400">Registered business name</dt>
-          <dd className="mt-1 break-words font-medium">{profile.data.businessName}</dd>
+          <dt className="text-slate-300">Registered business name</dt>
+          <dd className="mt-1 break-words font-semibold text-white">{profile.data.businessName}</dd>
         </div>}
       </dl>
       {profile.data.emailVerified ? <Notice>Your email address is verified.</Notice>
         : <Notice>Verify your email address. <Link className={textLink} to="/verify-email">Request a link</Link></Notice>}
-      {profile.data.googleLinked && <p className="text-sm text-slate-300">Google sign-in is connected.</p>}
+      {profile.data.googleLinked && <p className="text-sm font-medium text-[#176b61]">Google sign-in is connected.</p>}
       <Link className={`block ${textLink}`} to="/businesses">Your businesses</Link>
       <Link className={`block ${textLink}`} to="/onboarding/start">Continue to your workspace</Link>
       {profile.data.emailVerified && profile.data.passwordConfigured && !profile.data.googleLinked && <ConnectGoogle />}
