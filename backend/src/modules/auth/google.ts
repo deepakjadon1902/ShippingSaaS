@@ -57,6 +57,7 @@ export function createGoogleProvider(config: NonNullable<AuthConfig["google"]>):
 
 const googleFailed = () => new ApiError(400, "GOOGLE_FAILED", "Google sign-in could not be completed.");
 const linkRequired = () => new ApiError(409, "GOOGLE_LINK_REQUIRED", "Sign in to your existing account to connect Google.");
+const adminRequired = () => new ApiError(403, "GOOGLE_ADMIN_REQUIRED", "Use a provisioned platform administrator account for admin sign-in.");
 
 export class GoogleFlow {
   constructor(
@@ -124,6 +125,7 @@ export class GoogleFlow {
 
   async finish(
     request: AuthRequest, claim: Awaited<ReturnType<GoogleFlow["claim"]>>, code: string, current?: ActiveSession,
+    adminOnly = false,
   ) {
     const profile = await this.provider.exchange(claim.challenge, code);
     if (claim.linkPasswordHash && current) return this.link(request, profile, current, claim.linkPasswordHash);
@@ -138,9 +140,13 @@ export class GoogleFlow {
         let userId = existing?.userId;
         if (userId) {
           if (!await lockUser(tx, userId)) throw googleFailed();
+          if (adminOnly && !await tx.platformRoleGrant.findUnique({ where: { userId }, select: { userId: true } })) {
+            throw adminRequired();
+          }
         } else {
           const collision = await tx.user.findUnique({ where: { email: profile.email }, select: { id: true } });
           if (collision) throw linkRequired();
+          if (adminOnly) throw adminRequired();
           const user = await tx.user.create({
             data: {
               email: profile.email, name: profile.name, emailVerifiedAt: profile.verifiedOwner ? new Date() : null,
@@ -150,7 +156,7 @@ export class GoogleFlow {
           });
           userId = user.id;
         }
-        const session = await this.credentials.sessions.issue(tx, userId, current);
+        const session = await this.credentials.sessions.issue(tx, userId, current, true);
         await audit(tx, request, "GOOGLE_LOGIN", "SUCCESS", userId);
         return { ...session, verifyUserId: !existing && !profile.verifiedOwner ? userId : undefined };
       });

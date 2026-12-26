@@ -44,12 +44,12 @@ function apiEnvironment(origin: string, frontendOrigins: string, databaseUrl: st
     GOOGLE_REDIRECT_URI: "",
     RESEND_API_KEY: "",
     AUTH_MAIL_FROM: "",
-    RAZORPAY_MODE: "",
-    RAZORPAY_KEY_ID: "",
-    RAZORPAY_KEY_SECRET: "",
-    RAZORPAY_WEBHOOK_SECRET: "",
-    RAZORPAY_PREVIOUS_WEBHOOK_SECRET: "",
-    RAZORPAY_ACCOUNT_ID: "",
+    CASHFREE_MODE: "",
+    CASHFREE_CLIENT_ID: "",
+    CASHFREE_CLIENT_SECRET: "",
+    CASHFREE_WEBHOOK_SECRET: "",
+    CASHFREE_PREVIOUS_WEBHOOK_SECRET: "",
+    CASHFREE_LIVE_ENABLED: "false",
   };
 }
 

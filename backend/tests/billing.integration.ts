@@ -19,7 +19,7 @@ import { createPlatformRouter } from "../src/modules/tenancy/platform.js";
 import { createTenantRouter } from "../src/modules/tenancy/router.js";
 import { TenantScope } from "../src/modules/tenancy/scope.js";
 import { billingTestDatabase, cleanupBilling, fixtureCredentials, gatewayFixture, paymentPendingBusiness, providerId,
-  rawEvent, signature, webhookSignature } from "./razorpay-fixture.js";
+  rawEvent, webhookSignature } from "./cashfree-fixture.js";
 
 const origin = "http://127.0.0.1:5173";
 
@@ -94,8 +94,8 @@ test("billing persists verified payments, subscriptions and reconciliation in Ma
 
   async function deliver(raw: string, eventId = randomUUID(), mac = webhookSignature(raw)) {
     eventIds.add(eventId);
-    const response = await fetch(api + "/webhooks/razorpay", { method: "POST", body: raw, headers: {
-      "Content-Type": "application/json", "X-Razorpay-Event-Id": eventId, "X-Razorpay-Signature": mac,
+    const response = await fetch(api + "/webhooks/cashfree", { method: "POST", body: raw, headers: {
+      "Content-Type": "application/json", "x-webhook-id": eventId, "x-webhook-timestamp": "1735000000000", "x-webhook-signature": mac,
     } });
     return { response, eventId };
   }
@@ -103,11 +103,12 @@ test("billing persists verified payments, subscriptions and reconciliation in Ma
   async function runReady() {
     const job = await claimJob(db, new Date());
     assert.ok(job, "Expected a due billing job");
+    jobIds.push(job.id);
     return { job, result: await runBillingJob(db, gateway, job) };
   }
 
   async function dispatch(kind: string, pid: string) {
-    const event = await deliver(rawEvent(kind, pid));
+    const event = await deliver(rawEvent(kind, pid, gatewayOrderId));
     await assertResponse(event.response, 202);
     const row = await db.billingWebhook.findUniqueOrThrow({ where: { providerEventId: event.eventId } });
     const execution = await runReady();
@@ -124,8 +125,8 @@ test("billing persists verified payments, subscriptions and reconciliation in Ma
   const path = `/tenants/${tenant.id}/billing`;
   const choice = { planId: plan.id, interval: "MONTHLY", planRevision: plan.billingRevision };
   const key = randomUUID();
-  const verify = (checkoutId: string, order: string, payment: string, mac = signature(order, payment)) =>
-    owner.request(`${path}/checkout/${checkoutId}/confirm`, "POST", { razorpay_order_id: order, razorpay_payment_id: payment, razorpay_signature: mac });
+  const verify = (checkoutId: string, order: string, payment: string) =>
+    owner.request(`${path}/checkout/${checkoutId}/confirm`, "POST", { cashfree_order_id: order, cf_payment_id: payment });
   let checkoutId: string;
   let gatewayOrderId: string;
 
@@ -144,23 +145,23 @@ test("billing persists verified payments, subscriptions and reconciliation in Ma
     checkoutId = created.id;
     gatewayOrderId = created.launch.orderId;
     assert.equal(created.amount, 56789);
-    assert.equal(created.launch.key, fixtureCredentials.key);
+    assert.equal(created.launch.paymentSessionId.startsWith("session_"), true);
     assert.equal(orders.get(gatewayOrderId)?.amount, 56789);
     assert.equal(orders.get(gatewayOrderId)?.currency, "INR");
     assert.equal((await assertResponse(await owner.request(path + "/checkout", "POST", choice, key), 200)).id, checkoutId);
     await assertResponse(await owner.request(path + "/checkout", "POST", { ...choice, interval: "ANNUAL" }, key), 409, "IDEMPOTENCY_CONFLICT");
     assert.equal(await db.billingCheckout.count({ where: { tenantId: tenant.id } }), 1);
-    assert.equal(hits.filter((hit) => hit === "POST /v1/orders").length, 1);
+    assert.equal(hits.filter((hit) => hit === "POST /pg/orders").length, 1);
   });
 
   await t.test("invalid checkout and raw webhook signatures cannot mutate billing", async () => {
     const pid = providerId("pay");
-    await assertResponse(await verify(checkoutId, gatewayOrderId, pid, "0".repeat(64)), 422, "INVALID_PAYMENT_SIGNATURE");
+    await assertResponse(await verify(checkoutId, "wrong_order", pid), 422, "BILLING_ORDER_MISMATCH");
     const raw = rawEvent("payment.captured", pid);
     const invalid = await deliver(raw.replaceAll("\n", " "), randomUUID(), webhookSignature(raw));
     await assertResponse(invalid.response, 401, "INVALID_WEBHOOK_SIGNATURE");
-    const wrongAccount = await deliver(raw.replace(fixtureCredentials.account, "acc_OtherLocalFixture"));
-    await assertResponse(wrongAccount.response, 422, "INVALID_WEBHOOK_EVENT");
+    const invalidEnvelope = await deliver("{}", randomUUID());
+    await assertResponse(invalidEnvelope.response, 422, "INVALID_WEBHOOK_EVENT");
     assert.equal(await db.billingWebhook.count({ where: { providerEventId: invalid.eventId } }), 0);
     assert.equal(await db.billingInvoice.count({ where: { checkoutId } }), 0);
   });
@@ -221,7 +222,8 @@ test("billing persists verified payments, subscriptions and reconciliation in Ma
       assert.equal((await db.billingCheckout.findUniqueOrThrow({ where: { id: checkoutId } })).state, "PAID");
       assert.equal((await db.businessSubscription.findUniqueOrThrow({ where: { tenantId: tenant.id } })).state, "ACTIVE");
       await assertResponse(await admin.request(`/platform/billing/plans/${plan.id}`, "PUT", { billingRevision: 1, billingEnabled: true,
-        monthlyAmount: 60123, annualAmount: 600000, billingFeatures: ["Updated feature"], graceDays: 3, taxBasisPoints: 500 }), 200);
+        monthlyAmount: 60123, annualAmount: 600000, threeMonthAmount: null, sixMonthAmount: null,
+        billingFeatures: ["Updated feature"], graceDays: 3, taxBasisPoints: 500 }), 200);
       const old = await db.billingCheckout.findUniqueOrThrow({ where: { id: checkoutId } });
       assert.equal(old.amount, 56789);
       assert.equal(old.taxAmount, null);
@@ -324,7 +326,7 @@ test("billing persists verified payments, subscriptions and reconciliation in Ma
     const linked = await db.billingCheckout.findUniqueOrThrow({ where: { id: saved.id } });
     assert.equal(linked.state, "OPEN");
     assert.equal([...orders.values()].filter((order) => order.receipt === saved.receipt).length, 1);
-    assert.ok(!logs.join("\n").includes(fixtureCredentials.secret));
+    assert.ok(!logs.join("\n").includes(fixtureCredentials.clientSecret));
     assert.ok(!logs.join("\n").includes(fixtureCredentials.webhook));
   });
 

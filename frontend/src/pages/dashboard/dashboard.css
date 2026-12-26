@@ -1,4 +1,9 @@
 .dashboard { display: grid; gap: 18px; min-width: 0; }
+.dashboard-operations-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; padding: 2px 0 4px; }
+.dashboard-operations-head h2 { margin-top: 3px; font-size: clamp(1.7rem, 3vw, 2.35rem); font-weight: 760; letter-spacing: -.055em; }
+.dashboard-eyebrow { color: var(--green); font-size: .78rem; font-weight: 760; letter-spacing: .08em; text-transform: uppercase; }
+.dashboard-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dashboard-actions .shipping-button { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .dashboard-toolbar, .dashboard-panel { display: grid; align-content: start; gap: 14px; min-width: 0; }
 .dashboard-toolbar { gap: 13px; }
 .dashboard-business h2 { font-size: clamp(1.22rem, 2vw, 1.65rem); font-weight: 750; letter-spacing: -.025em; overflow-wrap: anywhere; }
@@ -8,6 +13,12 @@
 .dashboard-window { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; padding-top: 4px; }
 .dashboard-window span, .dashboard-filters label span { display: inline-flex; align-items: center; gap: 6px; }
 .dashboard-filters { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.dashboard-period-tabs { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; padding: 3px; background: #f1f5f0; border: 1px solid var(--line); border-radius: 8px; }
+.dashboard-period-tabs button, .dashboard-period-more select { min-height: 34px; border: 0; border-radius: 6px; padding: 6px 10px; background: transparent; color: var(--ink); font: inherit; font-size: .81rem; cursor: pointer; }
+.dashboard-period-tabs button[aria-pressed="true"] { background: white; color: var(--green); box-shadow: 0 1px 3px #112e221a; font-weight: 700; }
+.dashboard-period-more { display: block !important; }
+.dashboard-period-more select { border: 1px solid transparent; padding-right: 27px; }
+.dashboard-period-more select:focus { border-color: #c4d1c6; }
 .dashboard-filters label { display: grid; gap: 5px; font-weight: 640; font-size: .85rem; }
 .dashboard-filters select, .dashboard-filters input { background: #f8faf7; color: var(--ink); border: 1px solid #c4d1c6;
   border-radius: 7px; padding: 7px 10px; min-height: 39px; max-width: 100%; font: inherit; }
@@ -19,10 +30,21 @@
 .dashboard-kpi-icon { display: grid; place-items: center; flex: 0 0 31px; height: 31px; border-radius: 7px; color: #256548; background: #e8f2ea; }
 .dashboard-kpi-icon.blue { color: #2b5d87; background: #edf4fa; }
 .dashboard-kpi-icon.amber { color: #965219; background: #fcf1e3; }
+.dashboard-kpi-icon.purple { color: #735191; background: #f3edf8; }
+.dashboard-kpi-icon.red { color: #a53e43; background: #fbecee; }
+.dashboard-operations-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dashboard-operations-kpis .dashboard-kpi { min-height: 128px; }
+.dashboard-report-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.dashboard-report-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .dashboard-metric-link, .dashboard-feed-link { display: inline-flex; align-items: center; gap: 4px; color: var(--green); text-decoration: underline;
   text-underline-offset: 3px; width: fit-content; font-weight: 650; max-width: 100%; overflow-wrap: anywhere; }
 .dashboard-metric-link svg, .dashboard-feed-link svg { flex-shrink: 0; }
 .dashboard-metric-groups, .dashboard-feeds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.dashboard-workspace-tabs { display: flex; gap: 3px; overflow-x: auto; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: #f7f5ef; scrollbar-width: thin; }
+.dashboard-workspace-tabs a { flex: 0 0 auto; padding: 9px 13px; border-radius: 7px; color: var(--muted); font-size: .83rem; font-weight: 640; white-space: nowrap; }
+.dashboard-workspace-tabs a:hover { color: var(--ink); background: #eeece5; }
+.dashboard-workspace-tabs a[aria-current="page"] { color: var(--ink); background: white; box-shadow: 0 1px 3px #112e221a; }
+.dashboard-tab-count { display: inline-grid; place-items: center; min-width: 20px; height: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: #f5e7d8; color: #9b521c; font-size: .7rem; font-weight: 760; }
 .dashboard-feeds { align-items: start; }
 .dashboard-facts, .dashboard-status-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
 .dashboard-facts div, .dashboard-status-counts div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
@@ -42,6 +64,9 @@
 .dashboard-chart-data summary { cursor: pointer; width: fit-content; color: var(--green); font-size: .88rem; font-weight: 650; }
 .dashboard-chart-data[open] > :not(summary) { margin-top: 6px; }
 .dashboard-couriers td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dashboard-consignments td { white-space: nowrap; vertical-align: top; }
+.dashboard-consignments td small { display: block; color: var(--muted); margin-top: 3px; }
+.dashboard-consignments td:last-child { display: inline-flex; align-items: center; gap: 5px; }
 .dashboard-couriers th small { display: block; color: var(--muted); font-weight: 400; }
 .dashboard-courier-scroll { display: none; }
 .dashboard-feed { display: grid; }
@@ -56,7 +81,7 @@
 .dashboard-skeleton span:first-child { height: 18px; width: 38%; }
 .dashboard-skeleton span:last-child { width: 56%; }
 @media (max-width: 1140px) {
-  .dashboard-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-kpis, .dashboard-operations-kpis, .dashboard-report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-facts, .dashboard-status-counts { grid-template-columns: 1fr; }
 }
 @media (max-width: 960px) {
@@ -69,4 +94,8 @@
   .dashboard-kpi dt { flex-direction: column; align-items: flex-start; min-height: 67px; font-size: .84rem; }
   .dashboard-courier-scroll { display: block; }
   .dashboard-visuals, .dashboard-metric-groups, .dashboard-donut { grid-template-columns: 1fr; }
+  .dashboard-actions { width: 100%; }
+  .dashboard-actions .shipping-button { flex: 1 1 auto; justify-content: center; }
+  .dashboard-period-tabs { width: 100%; }
+  .dashboard-period-tabs button { flex: 1 1 auto; }
 }

@@ -1,7 +1,7 @@
 import type { AuthConfig } from "../../config/auth-env.js";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
 import { ApiError } from "../../middleware/errors.js";
-import { audit, lockUser, publicUser, publicUserSelect, type AuthRequest } from "./persistence.js";
+import { audit, enforceDailyLoginLimit, lockUser, publicUser, publicUserSelect, type AuthRequest } from "./persistence.js";
 import { isToken, newToken, sign, tokenHash } from "./security.js";
 
 export class Sessions {
@@ -28,8 +28,9 @@ export class Sessions {
     };
   }
 
-  async issue(tx: Prisma.TransactionClient, userId: string, previous?: SessionIdentity) {
+  async issue(tx: Prisma.TransactionClient, userId: string, previous?: SessionIdentity, countDailyLogin = false) {
     const now = new Date();
+    if (countDailyLogin) await enforceDailyLoginLimit(tx, this.config.secret, userId);
     if (previous) {
       await tx.userSession.updateMany({ where: { id: previous.id, revokedAt: null }, data: { revokedAt: now } });
     }

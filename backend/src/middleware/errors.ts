@@ -35,8 +35,13 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
       failure = new ApiError(413, "PAYLOAD_TOO_LARGE", "The request body exceeds the size limit.");
     } else if (type === "encoding.unsupported" || type === "charset.unsupported") {
       failure = new ApiError(415, "UNSUPPORTED_BODY", "The request body encoding is unsupported.");
-    } else if (["P2024", "P2028", "P2039", "ER_ACCESS_DENIED_ERROR"].includes(databaseErrorCode(error) ?? "")) {
-      failure = new ApiError(503, "DATABASE_UNAVAILABLE", "The database is temporarily unavailable. Please try again.");
+    } else if (["P2021", "P2024", "P2028", "P2039", "ER_ACCESS_DENIED_ERROR"].includes(databaseErrorCode(error) ?? "")) {
+      const schemaUnavailable = databaseErrorCode(error) === "P2021";
+      failure = new ApiError(
+        503,
+        schemaUnavailable ? "SCHEMA_NOT_READY" : "DATABASE_UNAVAILABLE",
+        schemaUnavailable ? "The required database schema is unavailable. Please try again shortly." : "The database is temporarily unavailable. Please try again.",
+      );
     } else {
       failure = new ApiError(500, "INTERNAL_ERROR", "The server could not complete the request.");
     }

@@ -22,18 +22,22 @@ export const shipmentTracking = {
   provider: { select: { code: true, name: true, enabled: true, capabilities: { where: { kind: { in: ["TRACKING", "WEBHOOKS"] } } } } },
   operations: { where: { kind: "BOOKING", state: "CONFIRMED" },
     select: { credential: { include: { assignment: { select: { active: true } } } } }, orderBy: { createdAt: "asc" }, take: 1 },
-  tenant: { select: { status: true } }, tracking: true,
+  tenant: { select: { status: true, courierAssignments: { select: { providerId: true, active: true } } } }, tracking: true,
 } satisfies Prisma.ShipmentSelect;
 export type TrackableShipment = Prisma.ShipmentGetPayload<{ select: typeof shipmentTracking }>;
 
 export function trackingAvailability(runtime: CourierRuntime, row: TrackableShipment) {
-  const polling = !!verifyCapability(runtime, row.provider.code, row.provider.capabilities, "TRACKING");
+  const trackingAdapter = verifyCapability(runtime, row.provider.code, row.provider.capabilities, "TRACKING");
+  const polling = !!trackingAdapter;
   const webhooks = !!verifyCapability(runtime, row.provider.code, row.provider.capabilities, "WEBHOOKS");
   if (row.state !== "BOOKED") return { reason: "UNAVAILABLE" as const, polling: false, webhooks: false };
   if (!polling && !webhooks) return { reason: "UNVERIFIED" as const, polling: false, webhooks: false };
   const credential = row.operations[0]?.credential;
+  const platformCredential = trackingAdapter?.credentialScope === "PLATFORM";
+  const hasRuntimeCredential = platformCredential ? !!runtime.platformSecrets?.get(row.provider.code) : !!runtime.vault;
+  const assigned = row.tenant.courierAssignments.some((assignment) => assignment.providerId === row.providerId && assignment.active);
   if (!row.provider.enabled || row.state !== "BOOKED" || row.tenant.status !== "ACTIVE" || row.environment !== runtime.environment ||
-    !runtime.vault || !credential?.activeSlot || !credential.assignment.active || credential.environment !== runtime.environment) {
+    !assigned || !hasRuntimeCredential || (!platformCredential && (!credential?.activeSlot || !credential.assignment.active || credential.environment !== runtime.environment))) {
     return { reason: "UNAVAILABLE" as const, polling: false, webhooks: false };
   }
   return { reason: null, polling, webhooks };
@@ -46,9 +50,13 @@ export async function authorizeTracking(tx: Prisma.TransactionClient, runtime: C
   const availability = trackingAvailability(runtime, row);
   const credential = row.operations[0]?.credential;
   const adapter = runtime.registry.get(row.provider.code, runtime.environment);
-  if (!adapter || !credential || !(source === "POLL" ? availability.polling : availability.webhooks) ||
-    !await tenantPaidAccess(tx, row.tenantId)) return null;
-  return { adapter, credential };
+  if (!adapter || !(source === "POLL" ? availability.polling : availability.webhooks) || !await tenantPaidAccess(tx, row.tenantId)) return null;
+  if (adapter.credentialScope === "PLATFORM") {
+    const secrets = runtime.platformSecrets?.get(row.provider.code);
+    return secrets ? { adapter, credential: null, secrets } : null;
+  }
+  if (!credential) return null;
+  return { adapter, credential, secrets: undefined };
 }
 
 export async function queuePoll(tx: Prisma.TransactionClient, runtime: CourierRuntime, shipmentId: string, tenantId: string, manual: boolean) {
@@ -85,7 +93,7 @@ export async function queuePoll(tx: Prisma.TransactionClient, runtime: CourierRu
 
 export async function discoverTracking(db: PrismaClient, runtime: CourierRuntime, deadline = Infinity) {
   const codes = runtime.registry.trackingCodes(runtime.environment);
-  if (!runtime.vault || !codes.length) return 0;
+  if (!codes.length) return 0;
   const now = new Date();
   const rows = await db.shipment.findMany({ where: {
     state: "BOOKED", environment: runtime.environment,
@@ -96,8 +104,7 @@ export async function discoverTracking(db: PrismaClient, runtime: CourierRuntime
     ] } }] },
     provider: { code: { in: codes }, enabled: true, capabilities: { some: { kind: "TRACKING", enabled: true,
       reference: { not: "" }, verifiedAt: { lte: now } } } },
-    operations: { some: { kind: "BOOKING", state: "CONFIRMED", credential: { activeSlot: { not: null }, environment: runtime.environment,
-      assignment: { active: true } } } },
+    operations: { some: { kind: "BOOKING", state: "CONFIRMED" } },
   }, select: { id: true, tenantId: true }, orderBy: [{ bookedAt: "asc" }, { id: "asc" }], take: 20 });
   let count = 0;
   for (const row of rows) {
@@ -160,14 +167,15 @@ export async function runTrackingJob(db: PrismaClient, runtime: CourierRuntime, 
   try {
     const access = await authorizeTracking(db, runtime, row, source);
     if (source === "POLL" && terminal(row.tracking.status)) code = "COMPLETED";
-    else if (!access || (delivery && access.credential.id !== delivery.credentialId)) code = "INELIGIBLE";
+    else if (!access || (delivery && (!access.credential || access.credential.id !== delivery.credentialId))) code = "INELIGIBLE";
     else if (source === "WEBHOOK") {
       const parsed = storedBatch.safeParse(delivery?.payload);
       if (!parsed.success) throw new TrackingFault("PERMANENT");
       events = parsed.data;
     } else {
       const { adapter, credential } = access;
-      const secrets = unlock(runtime, adapter, credential);
+      const secrets = access.secrets ?? (credential ? unlock(runtime, adapter, credential) : undefined);
+      if (!secrets) throw new TrackingFault("CONFIGURATION");
       const quota = adapter.trackingPollsPerMinute;
       const limit = quota && Number.isInteger(quota) ? Math.max(1, Math.min(60, quota)) : 5;
       const activeLease = await db.billingJob.findFirst({ where: { id: job.id, state: "RUNNING", claimToken,
@@ -176,7 +184,7 @@ export async function runTrackingJob(db: PrismaClient, runtime: CourierRuntime, 
       if (!await reservePoll(db, row.providerId, row.environment, limit, new Date())) throw new TrackingFault("RATE_LIMITED", 60);
       events = await courierCall(runtime, adapter, "TRACKING", job.id, async (signal) => {
         const data = await adapter.tracking!({ awb: row.awb, providerRef: row.providerRef }, {
-          secrets, signal, environment: row.environment, requestId: job.id, reference: row.providerRef,
+          secrets, signal, environment: row.environment, requestId: job.id, reference: row.providerRef, providerCode: row.provider.code,
         });
         try { return prepareEvents(data, adapter, secrets); } catch { throw new TrackingFault("INVALID_RESPONSE"); }
       });
@@ -189,7 +197,7 @@ export async function runTrackingJob(db: PrismaClient, runtime: CourierRuntime, 
     const current = await findShipment(tx, row.id, row.tenantId);
     if (!current) return;
     const access = await authorizeTracking(tx, runtime, current, source);
-    if (!access || access.credential.id !== row.operations[0]?.credential.id) code = "INELIGIBLE";
+    if (!access || (access.credential && access.credential.id !== row.operations[0]?.credential.id)) code = "INELIGIBLE";
     else if (source === "POLL" && terminal(current.tracking?.status)) code = "COMPLETED";
     const result = !code ? await reconcile(tx, binding, source, events) : null;
     const outcome = code ?? "SUCCESS";

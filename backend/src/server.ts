@@ -8,34 +8,39 @@ import { isWorkerAvailable } from "./database/worker-readiness.js";
 import { createAuthRouter } from "./modules/auth/router.js";
 import { resolveSession } from "./modules/auth/session-middleware.js";
 import { Sessions } from "./modules/auth/sessions.js";
-import { createRazorpay, parseRazorpayEnv } from "./modules/billing/razorpay.js";
+import { createCashfree, parseCashfreeEnv } from "./modules/billing/cashfree.js";
 import { createWebhookRouter } from "./modules/billing/webhooks.js";
 import { ordersEnv } from "./modules/orders/workbook-safety.js";
 import { courierRuntime } from "./modules/shipments/credentials.js";
-import { verifiedAdapters } from "./modules/shipments/providers.js";
+import { courierRegistry } from "./modules/shipments/registry.js";
 import { createPlatformRouter } from "./modules/tenancy/platform.js";
 import { createTenantRouter } from "./modules/tenancy/router.js";
 import { TenantScope } from "./modules/tenancy/scope.js";
 import { createTrackingWebhooks } from "./modules/tracking/webhooks.js";
 import { createNotificationWebhookRouter } from "./modules/notifications/webhooks.js";
 import { labelVault } from "./modules/labels/storage.js";
+import { documentVault } from "./modules/documents/storage.js";
+import { imageKitFromEnv } from "./modules/media/imagekit.js";
 
 try {
   const config = parseEnv(process.env);
   const authConfig = parseAuthEnv(process.env, config);
   const logger = createLogger(config);
-  const gateway = createRazorpay(parseRazorpayEnv(process.env, config.environment));
+  const gateway = createCashfree(parseCashfreeEnv(process.env, config.environment));
   const importLimits = ordersEnv(process.env);
-  const courier = courierRuntime(verifiedAdapters, config.environment, process.env, logger);
+  const courierConfig = courierRegistry(config.environment === "production" ? "LIVE" : "SANDBOX", process.env);
+  const courier = courierRuntime(courierConfig.registry, config.environment, process.env, logger, courierConfig.platformSecrets);
   const labelStorage = labelVault(process.env);
+  const documentStorage = documentVault(process.env);
+  const imagekit = imageKitFromEnv(process.env);
   const database = config.database ? createDatabase(config.database) : undefined;
   const auth = database ? createAuthRouter({ database, config: authConfig, logger }) : undefined;
   const scope = database ? new TenantScope(database, new Sessions(database, authConfig)) : undefined;
   const session = scope ? resolveSession(scope.sessions, config.secureCookies) : undefined;
   const server = createApp(config, { logger, auth, checkReadiness: checkDatabaseReadiness(database),
     checkWorker: (queue) => isWorkerAvailable(database, queue),
-    tenants: scope && session ? createTenantRouter(scope, session, gateway, importLimits, courier, labelStorage) : undefined,
-    platform: scope && session ? createPlatformRouter(scope, session, courier, labelStorage) : undefined,
+    tenants: scope && session ? createTenantRouter(scope, session, gateway, importLimits, courier, labelStorage, documentStorage, imagekit, config.freeCheckoutsEnabled) : undefined,
+    platform: scope && session ? createPlatformRouter(scope, session, courier, labelStorage, documentStorage) : undefined,
     webhooks: database ? createWebhookRouter(database, gateway) : undefined,
     notificationWebhooks: database ? createNotificationWebhookRouter(database, process.env.NOTIFICATION_WEBHOOK_SECRET) : undefined,
     trackingWebhooks: database ? createTrackingWebhooks(database, courier) : undefined,

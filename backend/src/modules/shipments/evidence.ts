@@ -34,16 +34,20 @@ const catalog: Readonly<Record<string, Entry>> = {
       SERVICEABILITY: documented(delhivery), RATES: documented(delhivery), SHIPMENT_BOOKING: documented(delhivery), AWB: documented(delhivery),
       PICKUP: documented(delhivery), CANCELLATION: documented(delhivery), LABEL_RETRIEVAL: documented(delhivery), WEBHOOKS: documented(delhivery),
       TRACKING: { source: "https://one.delhivery.com/developer-portal/document/b2c/detail/order-tracking", version: "b2c-track-v1",
-        implementation: "CONTRACT_COMPONENT", contractTest: "SIMULATED_PASS" },
+        implementation: "ADAPTER", contractTest: "SIMULATED_PASS", sandbox: "B2C response parser and request contract" },
     },
   },
   dtdc: {
     documentation: "https://www.dtdc.com/b2b-enterprise/", authentication: "Partner contract required",
-    blocker: "Requires the DTDC enterprise API specification, credentials and test access.", capabilities: {},
+    blocker: "Direct DTDC API remains contract-only; TrackCourier-backed polling is available when its supported carrier slug and backend key are configured.",
+    capabilities: { TRACKING: { source: trackCourier, version: "trackcourier-v1", implementation: "ADAPTER", contractTest: "SIMULATED_PASS",
+      sandbox: "TrackCourier normalized tracking source" } },
   },
   "shree-maruti": {
     documentation: "https://shreemaruti.com/faqs/", authentication: "Partner contract required",
-    blocker: "Requires confirmation of the contracted product, its API specification and environment credentials.", capabilities: {},
+    blocker: "Direct API remains contract-only; tracking is available through TrackCourier when its carrier slug is enabled. Direct credentials still require the contracted API specification.",
+    capabilities: { TRACKING: { source: trackCourier, version: "trackcourier-v1", implementation: "ADAPTER", contractTest: "SIMULATED_PASS",
+      sandbox: "TrackCourier normalized tracking source" } },
   },
   ekart: {
     documentation: "https://www.ekartlogistics.in/faq", authentication: "Onboarding contract required",
@@ -65,8 +69,8 @@ const catalog: Readonly<Record<string, Entry>> = {
     documentation: `${blueDart}shipment-tracking-dhl-ecommerce-india-blue-dart`, authentication: "Approved developer application, gateway JWT and Blue Dart account identifiers",
     blocker: "Requires an approved Blue Dart application, environment credentials and account-specific response specimens.",
     capabilities: {
-      TRACKING: { source: `${blueDart}shipment-tracking-dhl-ecommerce-india-blue-dart`, version: "gateway-track-v1",
-        implementation: "CONTRACT_COMPONENT", contractTest: "SIMULATED_PASS" },
+      TRACKING: { source: trackCourier, version: "trackcourier-v1", implementation: "ADAPTER", contractTest: "SIMULATED_PASS",
+        sandbox: "TrackCourier normalized tracking source" },
       SHIPMENT_BOOKING: documented(`${blueDart}waybill-dhl-ecommerce-india-blue-dart?lang=th`),
       AWB: documented(`${blueDart}waybill-dhl-ecommerce-india-blue-dart?lang=th`),
       PICKUP: documented(`${blueDart}registration-pickup-dhl-ecommerce-india-blue-dart?lang=zh-hans`),
@@ -74,13 +78,16 @@ const catalog: Readonly<Record<string, Entry>> = {
   },
   "india-post": {
     documentation: "https://www.indiapost.gov.in/speedpost/faqs", authentication: "Bulk-account contract required",
-    blocker: "Requires the direct India Post bulk API pack, technical contact and authorized credentials.", capabilities: {},
+    blocker: "Direct India Post integration remains contract-only; tracking is available through TrackCourier when its carrier slug is enabled. Direct credentials still require the bulk API pack.",
+    capabilities: { TRACKING: { source: trackCourier, version: "trackcourier-v1", implementation: "ADAPTER", contractTest: "SIMULATED_PASS",
+      sandbox: "TrackCourier normalized tracking source" } },
   },
   trackcourier: {
     documentation: trackCourier, authentication: "API key for polling and a separate HMAC secret for callbacks",
     blocker: "Requires vendor approval, quota terms, authorized test access and an explicit carrier-to-aggregator shipment binding.",
     capabilities: {
-      TRACKING: { source: trackCourier, version: "v1", implementation: "CONTRACT_COMPONENT", contractTest: "SIMULATED_PASS" },
+      TRACKING: { source: trackCourier, version: "trackcourier-v1", implementation: "ADAPTER", contractTest: "SIMULATED_PASS",
+        sandbox: "TrackCourier normalized tracking source" },
       WEBHOOKS: { source: `${trackCourier}#webhook-security`, version: "payload-v2", implementation: "CONTRACT_COMPONENT", contractTest: "SIMULATED_PASS" },
     },
   },

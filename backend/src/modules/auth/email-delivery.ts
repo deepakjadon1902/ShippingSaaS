@@ -3,8 +3,9 @@ import type { AuthConfig } from "../../config/auth-env.js";
 export interface AuthEmail {
   to: string;
   purpose: "verification" | "reset";
-  link: string;
+  link?: string;
   reference: string;
+  otp?: string;
 }
 
 export interface AuthMailer {
@@ -26,10 +27,10 @@ function messageCopy(purpose: AuthEmail["purpose"]) {
       action: "Verify email address",
     }
     : {
-      subject: "Reset your BrajMart Shipping password",
-      heading: "Reset your password",
-      intro: "Use the secure link below to choose a new password for your BrajMart Shipping account.",
-      action: "Reset password",
+      subject: "Your BrajMart Shipping password reset code",
+      heading: "Your password reset code",
+      intro: "Use this one-time code to continue resetting your BrajMart Shipping password.",
+      action: "Password reset code",
     };
 
 }
@@ -37,9 +38,11 @@ function messageCopy(purpose: AuthEmail["purpose"]) {
 export function createAuthMailer(config: AuthConfig["mail"]): AuthMailer {
   if (!config) return { send: async () => "unavailable" };
   return {
-    async send({ to, purpose, link, reference }) {
+    async send({ to, purpose, link = "", reference, otp }) {
       const copy = messageCopy(purpose);
       const safeLink = escapeHtml(link);
+      const safeOtp = escapeHtml(otp ?? "");
+      const isOtp = purpose === "reset" && !!otp;
       const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         redirect: "error",
@@ -53,11 +56,9 @@ export function createAuthMailer(config: AuthConfig["mail"]): AuthMailer {
           from: config.from,
           to: [to],
           subject: copy.subject,
-          text: [
-            copy.intro,
-            link,
-            "If you did not request this email, you can ignore it.",
-          ].join("\n\n"),
+          text: isOtp
+            ? [copy.intro, `Your code: ${otp}`, "This code expires in 10 minutes.", "If you did not request this email, you can ignore it."].join("\n\n")
+            : [copy.intro, link, "If you did not request this email, you can ignore it."].join("\n\n"),
           html: `<!doctype html>
 <html lang="en">
   <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -71,9 +72,9 @@ export function createAuthMailer(config: AuthConfig["mail"]): AuthMailer {
         <div style="padding:32px">
           <h1 style="margin:0 0 12px;font-size:26px;line-height:1.25;color:#0f172a">${copy.heading}</h1>
           <p style="margin:0 0 24px;color:#475569">${copy.intro}</p>
-          <p style="margin:0 0 28px"><a href="${safeLink}" style="display:inline-block;padding:13px 22px;border-radius:8px;background:#14b8a6;color:#ffffff;font-weight:700;text-decoration:none">${copy.action}</a></p>
-          <p style="margin:0 0 8px;color:#64748b;font-size:13px">This secure link expires automatically. If the button does not work, open the verification page from this link:</p>
-          <p style="margin:0;word-break:break-all;font-size:13px"><a href="${safeLink}" style="color:#0f766e">Open BrajMart Shipping</a></p>
+          ${isOtp
+            ? `<div style="margin:0 0 24px;padding:18px 20px;border:1px solid #99f6e4;border-radius:12px;background:#f0fdfa;text-align:center"><div style="color:#0f766e;font-size:12px;font-weight:700;letter-spacing:3px;text-transform:uppercase">${copy.action}</div><div style="margin-top:8px;color:#0f172a;font-size:32px;font-weight:800;letter-spacing:8px">${safeOtp}</div></div><p style="margin:0;color:#64748b;font-size:13px">This code expires in 10 minutes. Enter it on the password recovery page.</p>`
+            : `<p style="margin:0 0 28px"><a href="${safeLink}" style="display:inline-block;padding:13px 22px;border-radius:8px;background:#14b8a6;color:#ffffff;font-weight:700;text-decoration:none">${copy.action}</a></p><p style="margin:0 0 8px;color:#64748b;font-size:13px">This secure link expires automatically. If the button does not work, open the verification page from this link:</p><p style="margin:0;word-break:break-all;font-size:13px"><a href="${safeLink}" style="color:#0f766e">Open BrajMart Shipping</a></p>`}
         </div>
         <div style="padding:18px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px">
           If you did not request this email, you can safely ignore it.

@@ -2,7 +2,7 @@ import { parseEnv } from "../src/config/env.js";
 import { createDatabase } from "../src/database/client.js";
 import { hashPassword } from "../src/modules/auth/security.js";
 import { provisionPlatformRole } from "../src/modules/tenancy/platform.js";
-import { cleanupBilling, paymentPendingBusiness } from "./razorpay-fixture.js";
+import { cleanupBilling, paymentPendingBusiness } from "./cashfree-fixture.js";
 import { cleanupOrders } from "./order-fixture.js";
 import { browserCodes, cleanupCourier, createCourierFixture, readyOrders, seedCourier, trackingBrowserCodes } from "./courier-fixture.js";
 import { claimJob } from "../src/modules/billing/jobs.js";

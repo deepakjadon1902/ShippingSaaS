@@ -2,6 +2,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Navigate } from "react-router";
 import { onboardingApi, type ApplicationSnapshot, type BusinessType } from "@/services/onboarding-api";
+import { ApiError } from "@/services/api-client";
 import { isUnauthorized } from "../portal/guards";
 import { PortalFailure } from "../portal/PortalShell";
 
@@ -35,6 +36,8 @@ export function History({ id, admin = false }: { id: string; admin?: boolean }) 
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => onboardingApi.history(id, signal, pageParam, admin),
     getNextPageParam: (page) => page.nextCursor ?? undefined,
+    retry: (failureCount, error) => failureCount < 2 && error instanceof ApiError && error.details.status >= 500,
+    retryDelay: (attempt) => attempt * 500,
   });
   if (history.error) return <Failure failure={history.error} retry={() => { void history.refetch(); }} />;
   const events = history.data?.pages.flatMap((page) => page.items) ?? [];

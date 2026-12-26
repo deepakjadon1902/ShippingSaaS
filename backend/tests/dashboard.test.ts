@@ -26,6 +26,14 @@ test("presets honor month, leap-year and inclusive last-N-day boundaries", () =>
   assert.equal(parse("previousMonth").to, "2024-02-29");
 });
 
+test("all-time aggregates keep the trend series bounded to the rolling week", () => {
+  const period = dashboardPeriod({ period: "all" }, new Date("2026-12-17T18:30:00.000Z"));
+  assert.equal(period.from, "2000-01-01");
+  assert.equal(period.to, "2026-12-18");
+  assert.equal(period.days.length, 7);
+  assert.equal(period.days.at(0), "2026-12-12");
+});
+
 test("custom calendar periods enforce both endpoints, order and maximum range", () => {
   const now = new Date("2026-11-24T07:00:00.000Z");
   assert.equal(dashboardPeriod({ period: "custom", from: "2026-08-24", to: "2026-11-24" }, now).days.length, 93);

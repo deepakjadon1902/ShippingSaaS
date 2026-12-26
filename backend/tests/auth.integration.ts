@@ -59,11 +59,18 @@ function jar(base: string, requestIds: Set<string>) {
 function lastToken(messages: AuthEmail[], email: string, purpose: AuthEmail["purpose"]) {
   const message = messages.findLast((candidate) => candidate.to === email && candidate.purpose === purpose);
   assert.ok(message, "Expected an email in the local test mailbox");
+  assert.ok(message.link, "Expected the verification email to include a link");
   const url = new URL(message.link);
   assert.equal(url.origin, origin);
   const token = new URLSearchParams(url.hash.slice(1)).get("token");
   assert.ok(token);
   return token;
+}
+
+function lastOtp(messages: AuthEmail[], email: string) {
+  const message = messages.findLast((candidate) => candidate.to === email && candidate.purpose === "reset");
+  assert.ok(message?.otp, "Expected the password reset email to include an OTP");
+  return message.otp;
 }
 
 test("the real Google library prepares an OpenID Connect S256 authorization URL", () => {
@@ -219,15 +226,13 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
     assert.equal(known.status, 202);
     assert.equal(unknown.status, 202);
     assert.deepEqual(await known.json(), await unknown.json());
-    const expired = lastToken(messages, owner, "reset");
-    await database.passwordResetToken.update({ where: { tokenHash: tokenHash(expired) }, data: { expiresAt: new Date(0) } });
+    const otp = lastOtp(messages, owner);
     const fields = { password: nextPassword, passwordConfirmation: nextPassword };
-    assert.equal((await client.post("/reset-password", { token: expired, ...fields })).status, 400);
-    assert.equal((await client.post("/reset-password", { token: newToken(), ...fields })).status, 400);
-    assert.equal((await client.post("/forgot-password", { email: owner })).status, 202);
-    const token = lastToken(messages, owner, "reset");
-    assert.notEqual(token, expired);
-    assert.equal((await client.post("/forgot-password", { email: owner })).status, 202);
+    assert.equal((await client.post("/forgot-password/verify", { email: owner, otp: "000000" })).status, 400);
+    const verified = await client.post("/forgot-password/verify", { email: owner, otp });
+    assert.equal(verified.status, 200);
+    const token = (await verified.json()).data.token;
+    assert.match(token, /^[A-Za-z0-9_-]{43}$/);
     const limited = await client.post("/forgot-password", { email: owner });
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get("Retry-After")) > 0);
@@ -268,23 +273,33 @@ test("auth routes enforce identity and token rules against MariaDB", async (t) =
     assert.equal(attempt.status, 302);
     const state = new URL(attempt.headers.get("Location") ?? "").searchParams.get("state");
     assert.ok(state);
-    const browserBinding = client.values.get("__Host-brajmart_oauth");
-    assert.ok(browserBinding);
-    assert.equal((await browser().call(`/google/callback?state=${state}&code=existing`)).status, 400);
-    assert.equal((await client.call(`/google/callback?state=${newToken()}&code=existing`)).status, 400);
+    const missingBinding = await browser().call(`/google/callback?state=${state}&code=existing`);
+    assert.equal(missingBinding.status, 303);
+    assert.equal(missingBinding.headers.get("Location"), `${origin}/login?error=google_failed`);
+    const wrongState = await client.call(`/google/callback?state=${newToken()}&code=existing`);
+    assert.equal(wrongState.status, 303);
+    assert.equal(wrongState.headers.get("Location"), `${origin}/login?error=google_failed`);
     assert.equal(exchanges, 0);
-    const collision = await client.call(`/google/callback?state=${state}&code=existing`);
+    const collisionAttempt = await client.call("/google");
+    const collisionState = new URL(collisionAttempt.headers.get("Location") ?? "").searchParams.get("state");
+    const collisionBinding = client.values.get("__Host-brajmart_oauth");
+    assert.ok(collisionState && collisionBinding);
+    const collision = await client.call(`/google/callback?state=${collisionState}&code=existing`);
     assert.equal(collision.status, 303);
     assert.equal(collision.headers.get("Location"), `${origin}/login?error=google_link_required`);
     assert.equal(await database.oAuthAccount.count({ where: { userId: await ownerId() } }), 0);
-    assert.equal((await client.call(`/google/callback?state=${state}&code=existing`, undefined, {
-      Cookie: `__Host-brajmart_oauth=${browserBinding}`,
-    })).status, 400);
+    const replay = await client.call(`/google/callback?state=${collisionState}&code=existing`, undefined, {
+      Cookie: `__Host-brajmart_oauth=${collisionBinding}`,
+    });
+    assert.equal(replay.status, 303);
+    assert.equal(replay.headers.get("Location"), `${origin}/login?error=google_failed`);
     const expired = await client.call("/google");
     const expiredState = new URL(expired.headers.get("Location") ?? "").searchParams.get("state");
     assert.ok(expiredState);
     await database.oAuthState.update({ where: { stateHash: tokenHash(expiredState) }, data: { expiresAt: new Date(0) } });
-    assert.equal((await client.call(`/google/callback?state=${expiredState}&code=existing`)).status, 400);
+    const expiredResult = await client.call(`/google/callback?state=${expiredState}&code=existing`);
+    assert.equal(expiredResult.status, 303);
+    assert.equal(expiredResult.headers.get("Location"), `${origin}/login?error=google_failed`);
     assert.equal(exchanges, 1);
   });
 

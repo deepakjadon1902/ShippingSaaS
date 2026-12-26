@@ -72,10 +72,10 @@ test("public pages and keyboard-friendly mobile navigation load without authenti
 });
 
 test("anonymous deep links into both portals redirect to sign-in", async ({ page }) => {
-  for (const path of ["/app/shipments", "/admin/audit"]) {
+  for (const [path, loginPath, heading] of [["/app/shipments", "/login", "Sign in"], ["/admin/audit", "/admin/login", "Platform sign in"]] as const) {
     await page.goto(origin + path);
-    await expect(page).toHaveURL(/\/login$/);
-    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`${loginPath.replace("/", "\\/")}$`));
+    await expect(page.getByRole("heading", { name: heading })).toBeVisible();
   }
 });
 

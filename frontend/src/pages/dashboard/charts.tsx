@@ -4,8 +4,8 @@ import type { DashboardAnalytics, DashboardShipmentStatus } from "@/services/das
 import { ShipmentCounts, countText, dayText, statusLabels } from "./metrics";
 
 const volume = [
-  { key: "orders", label: "Orders", color: "#237751" }, { key: "bookings", label: "Bookings", color: "#285b8c" },
-  { key: "delivered", label: "Delivered", color: "#8b4a8c" },
+  { key: "bookings", label: "Dispatches", color: "#ed6f24" },
+  { key: "delivered", label: "Deliveries", color: "#08a779" },
 ] as const;
 const operations = [
   { key: "exceptions", label: "Tracking exceptions", color: "#af4140" }, { key: "attempts", label: "Delivery attempts", color: "#986019" },
@@ -18,14 +18,14 @@ export function ShipmentTrends({ days }: { days: DashboardAnalytics["trends"] })
   const any = days.some((row) => series.some(({ key }) => row[key] > 0));
   return <section className="portal-card dashboard-panel dashboard-trend" aria-labelledby="dashboard-trends-title">
     <div className="dashboard-section-head">
-      <div><h2 id="dashboard-trends-title">Shipment trends</h2><p className="dashboard-note">Daily counts · IST</p></div>
+      <div><h2 id="dashboard-trends-title">7-Day Dispatch vs. Delivery Trajectory</h2><p className="dashboard-note">Daily volume comparison computed in IST/local timezone.</p></div>
       <div className="dashboard-segments" role="group" aria-label="Trend series">
         <button type="button" aria-pressed={!operational} onClick={() => setOperational(false)}>Volume</button>
         <button type="button" aria-pressed={operational} onClick={() => setOperational(true)}>Exceptions &amp; returns</button>
       </div>
     </div>
     {any ? <>
-      <div className="dashboard-chart" role="group" aria-label={operational ? "Daily tracking exceptions and returns chart" : "Daily orders, bookings and deliveries chart"}>
+      <div className="dashboard-chart" role="group" aria-label={operational ? "Daily tracking exceptions and returns chart" : "Daily dispatches and deliveries chart"}>
         <ResponsiveContainer width="100%" height={245} minWidth={0}>
           <LineChart accessibilityLayer data={days} margin={{ top: 12, right: 13, bottom: 2, left: 0 }}>
             <CartesianGrid stroke="#e4ebe5" vertical={false} />
@@ -45,9 +45,9 @@ export function ShipmentTrends({ days }: { days: DashboardAnalytics["trends"] })
               {series.map(({ key }) => <td key={key}>{countText(day[key])}</td>)}</tr>)}</tbody></table>
         </div>
       </details>
-    </> : <p className="dashboard-chart-empty">No {operational ? "tracking exceptions, attempts or returns" : "orders, bookings or deliveries"} in this period.</p>}
+    </> : <p className="dashboard-chart-empty">No {operational ? "tracking exceptions, attempts or returns" : "dispatches or deliveries"} in this period.</p>}
     <p className="dashboard-note">{operational ? "Counts use dated tracking events, once per shipment, status and day." :
-      "Orders and bookings use creation dates. Deliveries appear on their recorded delivery date."}</p>
+      "Dispatches use booking dates. Deliveries appear on their recorded delivery date."}</p>
   </section>;
 }
 

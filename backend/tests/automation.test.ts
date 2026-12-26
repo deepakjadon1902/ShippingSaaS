@@ -32,11 +32,13 @@ test("Phase 21 durable jobs claim once, recover leases, schedule safely and prot
   await once(server, "listening");
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const base = `http://127.0.0.1:${address.port}/api/v1`;
-  const stamp = randomUUID(); const emails = new Set<string>(); const userIds: string[] = []; const jobIds: string[] = [];
+  const stamp = randomUUID(); const emails = new Set<string>(); const userIds: string[] = []; const jobIds: string[] = []; const scheduleIds: string[] = [];
   t.after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await db.billingJobAttempt.deleteMany({ where: { jobId: { in: jobIds } } });
-    await db.billingJob.deleteMany({ where: { id: { in: jobIds } } });
+    const scheduledJobs = await db.billingJob.findMany({ where: { dedupeKey: { startsWith: "schedule:" } }, select: { id: true } });
+    const cleanupJobIds = [...new Set([...jobIds, ...scheduledJobs.map((row) => row.id)])];
+    await db.billingJobAttempt.deleteMany({ where: { jobId: { in: cleanupJobIds } } });
+    await db.billingJob.deleteMany({ where: { id: { in: cleanupJobIds } } });
     await db.automationSchedule.deleteMany({ where: { key: { startsWith: `phase21-${stamp}` } } });
     await db.platformAuditEvent.deleteMany({ where: { actorId: { in: userIds } } });
     await db.platformRoleGrant.deleteMany({ where: { userId: { in: userIds } } });
@@ -74,6 +76,7 @@ test("Phase 21 durable jobs claim once, recover leases, schedule safely and prot
   await ensureTrackingSchedules(db, now);
   const schedule = await db.automationSchedule.findFirstOrThrow({ where: { key: "tracking-poll-asia-kolkata-0900" } });
   const eveningSchedule = await db.automationSchedule.findFirstOrThrow({ where: { key: "tracking-poll-asia-kolkata-1800" } });
+  scheduleIds.push(schedule.id, eveningSchedule.id);
   assert.equal(eveningSchedule.cron, "0 18 * * *");
   await db.automationSchedule.update({ where: { id: schedule.id }, data: { key: `phase21-${stamp}-schedule`, nextRunAt: new Date("2026-12-03T03:30:00.000Z"), kind: "TRACKING_SWEEP" } });
   const queuedSchedules = await enqueueDueSchedules(db, now, 20);

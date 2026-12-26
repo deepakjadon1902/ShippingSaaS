@@ -1,7 +1,7 @@
 import { Router, type RequestHandler, type Response } from "express";
 import { mountOnboardingOwner } from "../onboarding/router.js";
 import { mountTenantBilling } from "../billing/tenant-router.js";
-import type { Gateway } from "../billing/razorpay.js";
+import type { Gateway } from "../billing/cashfree.js";
 import { mountOrders } from "../orders/router.js";
 import { ordersEnv } from "../orders/workbook-safety.js";
 import { courierRuntime, type CourierRuntime } from "../shipments/credentials.js";
@@ -14,6 +14,9 @@ import { mountTenantFinancial } from "../financial/router.js";
 import { mountTenantNotifications } from "../notifications/router.js";
 import { mountTenantSupport } from "../support/router.js";
 import { mountTenantSettings } from "../settings/router.js";
+import { mountTenantDocuments } from "../documents/router.js";
+import type { DocumentVault } from "../documents/storage.js";
+import type { ImageKitAssets } from "../media/imagekit.js";
 import type { LabelVault } from "../labels/storage.js";
 import { z } from "zod";
 import { enforceSessionMutationCsrf, requireAuthenticatedSession } from "../../middleware/auth-boundary.js";
@@ -50,7 +53,8 @@ function requireTenant(permission: TenantPermission): RequestHandler {
 }
 
 export function createTenantRouter(scope: TenantScope, session: RequestHandler, gateway?: Gateway, importLimits = ordersEnv({}),
-  courier: CourierRuntime = courierRuntime(verifiedAdapters, "development"), labelStorage?: LabelVault) {
+  courier: CourierRuntime = courierRuntime(verifiedAdapters, "development"), labelStorage?: LabelVault, documentStorage?: DocumentVault,
+  imagekit?: ImageKitAssets, freeCheckoutsEnabled = false) {
   const router = Router();
   const scoped = Router({ mergeParams: true });
   const businesses = new Businesses(scope);
@@ -90,7 +94,8 @@ export function createTenantRouter(scope: TenantScope, session: RequestHandler, 
     next();
   });
   mountOnboardingOwner(scoped, scope);
-  mountTenantBilling(scoped, scope, gateway);
+  mountTenantDocuments(scoped, scope, documentStorage);
+  mountTenantBilling(scoped, scope, gateway, freeCheckoutsEnabled);
   mountOrders(scoped, scope, importLimits);
   mountShipments(scoped, scope, courier);
   mountTracking(scoped, scope, courier);
@@ -99,7 +104,7 @@ export function createTenantRouter(scope: TenantScope, session: RequestHandler, 
   mountTenantFinancial(scoped, scope);
   mountTenantNotifications(scoped, scope);
   mountTenantSupport(scoped, scope);
-  mountTenantSettings(scoped, scope, requireTenant);
+  mountTenantSettings(scoped, scope, requireTenant, imagekit);
   scoped.get("/", async (req, res) => {
     validate(empty, req.query);
     const current = await scope.read(actor(res), tenantContext(res).tenant.id, "tenant.read", async (_db, verified) => verified);

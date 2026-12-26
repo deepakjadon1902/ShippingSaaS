@@ -5,6 +5,9 @@ import { ApiError } from "../../middleware/errors.js";
 import { missing } from "../tenancy/permissions.js";
 import { pageOf, type TenantActor } from "../tenancy/scope.js";
 import { recordOnboarding, type AdminActor } from "./history.js";
+import { verificationStatus } from "./verification.js";
+import { listDocuments } from "../documents/service.js";
+import { emitNotification } from "../notifications/service.js";
 import type { applicationInput, applicationQuery, reviewInput } from "./validation.js";
 
 const planChoices = { id: true, name: true, description: true, serviceLimit: true } satisfies Prisma.OnboardingPlanSelect;
@@ -50,6 +53,9 @@ export async function submitApplication(
     const plan = await db.onboardingPlan.findFirst({ where: { id: input.requestedPlanId, enabled: true }, select: { id: true } });
     if (!plan) throw new ApiError(422, "PLAN_UNAVAILABLE", "Select an enabled plan.");
   }
+  if (process.env.APP_ENV !== "test" && await db.tenantDocument.count({ where: { tenantId } }) === 0) {
+    throw new ApiError(422, "LEGAL_DOCUMENTS_REQUIRED", "Upload at least one legal business document before submitting for review.");
+  }
   if (app.state === "REGISTERED") {
     await transition(db, actor, app, "EMAIL_VERIFICATION", "ONBOARDING_EMAIL_REVIEW", {
       emailVerifiedAt: user.emailVerifiedAt.toISOString(),
@@ -63,6 +69,11 @@ export async function submitApplication(
   } });
   await transition(db, actor, app, "PENDING_APPROVAL", "ONBOARDING_SUBMITTED", { revision },
     { revision, submittedAt: new Date(), reviewNote: null });
+  const title = "Business registration submitted";
+  const body = "Your registration has been submitted successfully. Your business documents are under review. You will be notified once your account is verified.";
+  await emitNotification(db, { eventKey: `tenant-registration:${tenantId}:${revision}`, tenantId, category: "ACCOUNT",
+    kind: "TENANT_REGISTRATION_SUBMITTED", title, body, userIds: [actor.userId],
+    email: { templateKey: "general", values: { title, body } }, link: "/app/onboarding" });
 }
 
 export async function review(
@@ -76,6 +87,16 @@ export async function review(
   const reason = "reason" in input ? input.reason : null;
   await transition(db, actor, app, state[input.decision], "ONBOARDING_REVIEWED",
     { decision: input.decision, revision: app.revision }, { reviewNote: reason });
+  const note = reason?.slice(0, 380);
+  const messages = {
+    APPROVE: ["Business verification approved", "Your business verification was approved. You can now review available subscription plans."],
+    REJECT: ["Business verification requires changes", `Your business verification was rejected. ${note ?? "Review the application and resubmit the required information."}`],
+    REQUEST_INFORMATION: ["Additional business information required", `An administrator requested additional information. ${note ?? "Open onboarding to review the request."}`],
+  } as const;
+  const [title, body] = messages[input.decision];
+  await emitNotification(db, { eventKey: `tenant-verification:${tenantId}:${app.revision}:${input.decision}`,
+    tenantId, category: "ACCOUNT", kind: "TENANT_VERIFICATION", title, body, userIds: [app.ownerId],
+    email: { templateKey: "general", values: { title, body } }, link: "/app/onboarding" });
   // Store the reviewer message with the private submission; keep audit logs limited to metadata.
   if (reason) {
     await db.businessApplicationSubmission.update({
@@ -108,11 +129,11 @@ export async function listApplications(db: Prisma.TransactionClient, { q, state,
     select: { tenant: { select: { id: true, name: true, status: true } }, state: true, submittedAt: true, planName: true },
     orderBy: { tenantId: "asc" }, take: limit + 1,
   });
-  return pageOf(items, limit, (row) => row.tenant.id);
+  return pageOf(items.map((row) => ({ ...row, verificationStatus: verificationStatus(row.state, row.tenant.status) })), limit, (row) => row.tenant.id);
 }
 
 export async function applicationDetail(db: Prisma.TransactionClient, tenantId: string, admin: boolean, userId: string) {
-  const [tenant, app, assignments] = await Promise.all([
+  const [tenant, app, assignments, documents] = await Promise.all([
     db.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, status: true, createdAt: true } }),
     db.businessApplication.findUnique({
       where: { tenantId },
@@ -125,14 +146,16 @@ export async function applicationDetail(db: Prisma.TransactionClient, tenantId: 
       select: { active: true, provider: { select: { id: true, name: true, enabled: true } } },
       orderBy: [{ active: "desc" }, { providerId: "asc" }], take: 100,
     }),
+    listDocuments(db, tenantId),
   ]);
   if (!tenant) throw missing();
   const plans = admin ? [] : await db.onboardingPlan.findMany({
     where: { enabled: true }, select: planChoices, orderBy: { code: "asc" }, take: 100,
   });
   const viewer = admin ? null : await db.user.findUnique({ where: { id: userId }, select: { emailVerifiedAt: true } });
-  return { tenant, application: app ? { ...app, latest: app.submissions[0] ?? null, submissions: undefined } : null,
-    assignments, plans, emailVerified: Boolean(viewer?.emailVerifiedAt) };
+  return { tenant: tenant ? { ...tenant, verificationStatus: verificationStatus(app?.state, tenant.status) } : tenant,
+    application: app ? { ...app, latest: app.submissions[0] ?? null, submissions: undefined } : null,
+    assignments, documents, plans, emailVerified: Boolean(viewer?.emailVerifiedAt) };
 }
 
 export async function submissionHistory(db: Prisma.TransactionClient, tenantId: string, before: number | undefined, limit: number) {

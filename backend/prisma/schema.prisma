@@ -68,6 +68,7 @@ model User {
   supportCasesAssigned SupportCase[] @relation("SupportCaseAssignee")
   supportMessages     SupportCaseMessage[]
   supportCaseEvents   SupportCaseEvent[]
+  uploadedDocuments   TenantDocument[] @relation("TenantDocumentUploader")
 
   @@map("users")
 }
@@ -174,6 +175,15 @@ enum TenantStatus {
   ARCHIVED
 }
 
+enum TenantDocumentCategory {
+  AADHAAR
+  BUSINESS_PAN
+  CIN
+  GST_CERTIFICATE
+  BUSINESS_REGISTRATION
+  OTHER
+}
+
 enum TenantRole {
   OWNER
   MANAGER
@@ -247,6 +257,7 @@ model Tenant {
   supportMessages SupportCaseMessage[]
   supportCaseEvents SupportCaseEvent[]
   settings      TenantSettings?
+  documents     TenantDocument[]
 
   @@index([status, createdAt, id])
   @@map("tenants")
@@ -270,12 +281,38 @@ model TenantSettings {
   brandDisplayName           String?  @map("brand_display_name") @db.VarChar(160)
   brandPrimaryColor          String?  @map("brand_primary_color") @db.Char(7)
   brandSecondaryColor        String?  @map("brand_secondary_color") @db.Char(7)
+    brandLogoFileId            String?  @map("brand_logo_file_id") @db.VarChar(128)
+    brandLogoPath              String?  @map("brand_logo_path") @db.VarChar(512)
+    brandLogoUpdatedAt         DateTime? @map("brand_logo_updated_at") @db.DateTime(3)
   revision                   Int      @default(0)
   createdAt                  DateTime @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt                  DateTime @updatedAt @map("updated_at") @db.DateTime(3)
   tenant                     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@map("tenant_settings")
+}
+
+model TenantDocument {
+  id               String                @id @default(uuid()) @db.Char(36)
+  tenantId         String                @map("tenant_id") @db.Char(36)
+  uploadedBy       String                @map("uploaded_by") @db.Char(36)
+  category         TenantDocumentCategory
+  originalFilename String                @map("original_filename") @db.VarChar(255)
+  extension        String                @db.VarChar(8)
+  mimeType         String                @map("mime_type") @db.VarChar(120)
+  byteSize         Int                   @map("byte_size")
+  sha256           String                @db.Char(64)
+  keyId            String                @map("key_id") @db.VarChar(32)
+  ciphertext       Bytes                 @db.MediumBlob
+  createdAt        DateTime              @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt        DateTime              @updatedAt @map("updated_at") @db.DateTime(3)
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  uploader         User                  @relation("TenantDocumentUploader", fields: [uploadedBy], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, sha256])
+  @@index([tenantId, category, createdAt])
+  @@index([uploadedBy])
+  @@map("tenant_documents")
 }
 
 model PlatformSettings {
@@ -462,6 +499,8 @@ model OnboardingPlan {
   billingEnabled Boolean @default(false) @map("billing_enabled")
   monthlyAmount Int? @map("monthly_amount")
   annualAmount  Int? @map("annual_amount")
+  threeMonthAmount Int? @map("three_month_amount")
+  sixMonthAmount Int? @map("six_month_amount")
   billingCurrency String @default("INR") @map("billing_currency") @db.Char(3)
   billingFeatures Json? @map("billing_features")
   taxBasisPoints Int? @map("tax_basis_points")
@@ -475,6 +514,8 @@ model OnboardingPlan {
 enum BillingInterval {
   MONTHLY
   ANNUAL
+  THREE_MONTH
+  SIX_MONTH
 }
 
 enum SubscriptionState {
@@ -702,6 +743,7 @@ model BillingCheckout {
   commandKey String @map("command_key") @db.Char(36)
   receipt String @unique @db.VarChar(40)
   orderId String? @unique @map("order_id") @db.VarChar(64)
+  paymentSessionId String? @map("payment_session_id") @db.VarChar(2048)
   state CheckoutState @default(CREATING)
   planId String @map("plan_id") @db.Char(36)
   planName String @map("plan_name") @db.VarChar(80)
@@ -762,6 +804,7 @@ model BillingWebhook {
   digest String @unique @db.Char(64)
   kind String @db.VarChar(64)
   paymentId String? @map("payment_id") @db.VarChar(64)
+  providerOrderId String? @map("provider_order_id") @db.VarChar(64)
   receivedAt DateTime @default(now()) @map("received_at") @db.DateTime(3)
   processedAt DateTime? @map("processed_at") @db.DateTime(3)
   outcome String? @db.VarChar(48)

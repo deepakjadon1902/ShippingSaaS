@@ -48,7 +48,9 @@ export const cancellationInput = z.object({ shipmentRef: reference, awb, reason:
 export const secrets = z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/), z.string().min(1).max(1000))
   .refine((input) => Object.keys(input).length >= 1 && Object.keys(input).length <= 8);
 export type Secrets = z.infer<typeof secrets>;
-export type CallContext = { secrets: Secrets; environment: CourierEnvironment; requestId: string; reference: string; signal: AbortSignal };
+export type CallContext = { secrets: Secrets; environment: CourierEnvironment; requestId: string; reference: string; signal: AbortSignal;
+  /** The database provider code is included so aggregator adapters can select the carrier slug safely. */
+  providerCode?: string };
 type Lookup = { reference: string; providerReference?: string };
 export interface ServiceabilityProvider { serviceability(input: Assumptions, context: CallContext): Promise<z.input<typeof availability>> }
 export interface RateProvider { rate(input: Assumptions, context: CallContext): Promise<z.input<typeof rate>> }
@@ -93,6 +95,8 @@ export interface ProviderAdapter extends Partial<ServiceabilityProvider>, Partia
   code: string;
   version: string;
   environment: CourierEnvironment;
+  /** Platform credentials are never read from a tenant request or stored in tenant rows. */
+  credentialScope?: "TENANT" | "PLATFORM";
   validateCredentials(input: Secrets): boolean;
   normalizeTrackingStatus?(code: string): TrackingStatus | undefined;
   health?(context: CallContext): Promise<boolean>;

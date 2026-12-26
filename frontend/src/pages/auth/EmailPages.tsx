@@ -50,9 +50,35 @@ export function VerifyEmail() {
 }
 
 export function ForgotPassword() {
-  return <AuthLayout title="Forgot password?" help="Enter your account email to request a password reset link."
+  const [email, setEmail] = useState("");
+  const [step, setStep] = useState<"email" | "otp">("email");
+  const request = useAuthForm({ email: "" });
+  const otp = useAuthForm({ otp: "" });
+  return <AuthLayout title="Forgot password?" help={step === "email" ? "Enter your registered email to receive a secure verification code." : "Enter the 6-digit code sent to your registered email."}
     footer={<Link className={textLink} to="/login">Back to sign in</Link>}>
-    <EmailRequestForm purpose="reset" />
+    <div className="space-y-5">
+      {step === "email" ? <form className="space-y-4" onSubmit={request.submit(async ({ email: value }) => {
+        await authApi.forgotPassword(value);
+        setEmail(value);
+        setStep("otp");
+      })}>
+        {request.error && <Notice error>{request.error}</Notice>}
+        <AuthField label="Email address" type="email" autoComplete="email" maxLength={254} required
+          error={request.formState.errors.email?.message} field={request.register("email")} />
+        <Submit busy={request.formState.isSubmitting}>Send verification code</Submit>
+        <p className="text-center text-xs leading-5 text-[#607177]">For your security, password recovery can be requested once per account each day. The code expires in 10 minutes.</p>
+      </form> : <form className="space-y-4" onSubmit={otp.submit(async ({ otp: code }) => {
+        const result = await authApi.verifyResetOtp(email, code);
+        window.location.assign(`/reset-password#token=${result.token}`);
+      })}>
+        <Notice>If this address is eligible, a 6-digit code was sent to <strong>{email}</strong>.</Notice>
+        {otp.error && <Notice error>{otp.error}</Notice>}
+        <AuthField label="Verification code" type="text" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" maxLength={6} required
+          error={otp.formState.errors.otp?.message} field={otp.register("otp")} />
+        <Submit busy={otp.formState.isSubmitting}>Verify code</Submit>
+        <button type="button" className="w-full text-sm font-semibold text-[#087d71] hover:underline" onClick={() => { setStep("email"); otp.reset(); }}>Use a different email</button>
+      </form>}
+    </div>
   </AuthLayout>;
 }
 
@@ -61,8 +87,8 @@ export function ResetPassword() {
   const navigate = useNavigate();
   const form = useAuthForm<ResetFields>({ password: "", passwordConfirmation: "" });
   return <AuthLayout title="Create a new password" help="Choose a password of at least 12 characters."
-    footer={<Link className={textLink} to="/forgot-password">Request a new reset link</Link>}>
-    {!token ? <Notice error>Open the link in your password reset email to continue.</Notice>
+    footer={<Link className={textLink} to="/forgot-password">Request a new reset code</Link>}>
+    {!token ? <Notice error>Verify the code from your email on the forgot password page to continue.</Notice>
       : <form className="space-y-4" onSubmit={form.submit(async (fields) => {
         if (fields.password !== fields.passwordConfirmation) {
           form.setError("passwordConfirmation", { message: "Passwords must match." }, { shouldFocus: true });

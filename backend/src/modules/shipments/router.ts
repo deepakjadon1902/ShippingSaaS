@@ -144,12 +144,19 @@ export function mountShipments(router: Router, scope: TenantScope, runtime: Cour
   });
   router.get("/shipments", async (req, res) => {
     const tenantId = tenant(req);
-    const { cursor, limit, from, to, state, status } = validate(pagination.extend({ from: z.iso.date().optional(), to: z.iso.date().optional(),
+    const { cursor, limit, from, to, state, status, providerId, q } = validate(pagination.extend({ from: z.iso.date().optional(), to: z.iso.date().optional(),
       status: z.enum(shipmentStages).optional(),
-      state: z.enum(["BOOKED", "CANCELLED"]).optional() }).refine(({ from, to }) => !from || !to || from <= to,
+      state: z.enum(["BOOKED", "CANCELLED"]).optional(), providerId: id.optional(),
+      q: z.string().trim().min(1).max(120).optional() }).refine(({ from, to }) => !from || !to || from <= to,
       { path: ["to"], message: `Choose an end date on or after the start date (${businessTimeZone}).` }), req.query);
     const rows = await scope.read(actor(res), tenantId, "shipments.read", (tx) => tx.shipment.findMany({
-      where: { tenantId, state, ...(status && { AND: shipmentStageFilter(status) }),
+      where: { tenantId, state, providerId, ...(status && { AND: shipmentStageFilter(status) }),
+        ...(q && { OR: [
+          { awb: { contains: q } },
+          { order: { merchantNumber: { contains: q } } },
+          { order: { customerName: { contains: q } } },
+          { order: { customerPhone: { contains: q } } },
+        ] }),
         ...(from || to ? { bookedAt: dateWindow(from, to, true) } : {}), ...(cursor && { id: { lt: cursor } }) },
       orderBy: { id: "desc" }, take: limit + 1, select: shipmentSelect }));
     res.json({ data: pageOf(rows.map(shipmentView), limit, (row) => row.id) });

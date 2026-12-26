@@ -15,6 +15,7 @@ const configSchema = z.object({
   LOG_LEVEL: z.enum(["silent", "fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
   DATABASE_URL: z.preprocess(optionalValue, z.string().optional()),
   DB_CONNECTION_LIMIT: z.coerce.number().int().min(1).max(20).default(4),
+  FREE_CHECKOUTS_ENABLED: z.enum(["true", "false"]).default("false"),
 });
 
 export interface DatabaseConfig {
@@ -78,6 +79,9 @@ export function parseEnv(source: NodeJS.ProcessEnv) {
   }
   const env = result.data;
   const hosted = env.APP_ENV === "staging" || env.APP_ENV === "production";
+  if (env.FREE_CHECKOUTS_ENABLED === "true" && hosted) {
+    throw new ConfigurationError("FREE_CHECKOUTS_ENABLED is only allowed in local development or test environments.");
+  }
   if (source.NODE_ENV === "production" && !hosted) {
     throw new ConfigurationError("NODE_ENV=production requires APP_ENV=staging or production.");
   }
@@ -97,6 +101,7 @@ export function parseEnv(source: NodeJS.ProcessEnv) {
     }
   }
 
+  const database = env.DATABASE_URL ? parseDatabaseUrl(env.DATABASE_URL, env.DB_CONNECTION_LIMIT) : undefined;
   return {
     environment: env.APP_ENV,
     host: env.HOST ?? (hosted ? "0.0.0.0" : "127.0.0.1"),
@@ -104,7 +109,8 @@ export function parseEnv(source: NodeJS.ProcessEnv) {
     allowedOrigins: new Set(origins),
     logLevel: env.LOG_LEVEL,
     secureCookies: hosted,
-    database: env.DATABASE_URL ? parseDatabaseUrl(env.DATABASE_URL, env.DB_CONNECTION_LIMIT) : undefined,
+    freeCheckoutsEnabled: env.FREE_CHECKOUTS_ENABLED === "true" && !hosted && (!database || loopback.has(database.host)),
+    database,
   };
 }
 

@@ -2,6 +2,7 @@ import type { Prisma } from "../../generated/prisma/client.js";
 import { ApiError } from "../../middleware/errors.js";
 import { lockUser } from "../auth/persistence.js";
 import { recordOnboarding } from "../onboarding/history.js";
+import { verificationStatus } from "../onboarding/verification.js";
 import { updateBusinessProfile } from "../settings/service.js";
 import type { BusinessProfileInput } from "../settings/validation.js";
 import { changeStatus } from "./lifecycle.js";
@@ -34,10 +35,13 @@ export class Businesses {
     const memberships = await this.scope.db.tenantMembership.findMany({
       where: { userId: actor.userId, status: "ACTIVE", tenant: { status: { not: "ARCHIVED" } },
         ...(cursor ? { tenantId: { gt: cursor } } : {}) },
-      select: { tenant: { select: summarySelect }, role: true },
+      select: { tenant: { select: { ...summarySelect, application: { select: { state: true } } } }, role: true },
       orderBy: { tenantId: "asc" }, take: limit + 1,
     });
-    return pageOf(memberships, limit, (row) => row.tenant.id);
+    return pageOf(memberships.map((row) => ({ ...row, tenant: {
+      id: row.tenant.id, name: row.tenant.name, status: row.tenant.status,
+      verificationStatus: verificationStatus(row.tenant.application?.state, row.tenant.status),
+    } })), limit, (row) => row.tenant.id);
   }
 
   update(actor: TenantActor, id: string, input: BusinessProfileInput) {

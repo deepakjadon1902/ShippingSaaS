@@ -132,9 +132,12 @@ export function mountTrackingAdmin(router: Router, scope: TenantScope, requirePe
       providers: providers.map((provider) => {
         const polling = !!verifyCapability(runtime, provider.code, provider.capabilities, "TRACKING");
         const webhooks = !!verifyCapability(runtime, provider.code, provider.capabilities, "WEBHOOKS");
+        const adapter = runtime.registry.get(provider.code, runtime.environment);
+        const runtimeCredential = adapter?.credentialScope === "PLATFORM"
+          ? !!runtime.platformSecrets?.get(provider.code) : !!runtime.vault;
         const outcomes = attempts.filter((attempt) => attempt.providerId === provider.id);
         return { id: provider.id, name: provider.name, code: provider.code, polling, webhooks,
-          state: polling || webhooks ? provider.enabled && runtime.vault ? "VERIFIED" : "UNAVAILABLE" : "UNVERIFIED",
+          state: polling || webhooks ? provider.enabled && runtimeCredential ? "VERIFIED" : "UNAVAILABLE" : "UNVERIFIED",
           successful: outcomes.find((attempt) => attempt.outcome === "SUCCESS")?._count ?? 0,
           failed: outcomes.filter((attempt) => !["SUCCESS", "COMPLETED", "INELIGIBLE"].includes(attempt.outcome))
             .reduce((sum, attempt) => sum + attempt._count, 0),

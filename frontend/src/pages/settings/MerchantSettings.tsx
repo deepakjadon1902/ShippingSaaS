@@ -8,7 +8,7 @@ import { AccessDenied, isUnauthorized } from "../portal/guards";
 import { PortalFailure, PortalMessage } from "../portal/PortalShell";
 
 type ProfileForm = Omit<TenantSettingsResponse["tenant"], "id" | "status">;
-type PreferenceForm = Omit<TenantSettingsResponse["settings"], "tenantId" | "createdAt" | "updatedAt" | "revision" | "brandDisplayName" | "brandPrimaryColor" | "brandSecondaryColor">;
+type PreferenceForm = Omit<TenantSettingsResponse["settings"], "tenantId" | "createdAt" | "updatedAt" | "revision" | "brandDisplayName" | "brandPrimaryColor" | "brandSecondaryColor" | "brandLogoUrl">;
 type BrandForm = Pick<TenantSettingsResponse["settings"], "brandDisplayName" | "brandPrimaryColor" | "brandSecondaryColor">;
 
 function message(error: unknown) { return error instanceof ApiError ? error.message : "The settings could not be saved."; }
@@ -68,14 +68,27 @@ function PreferenceSection({ data, canManage, tenantId, onSaved }: { data: Tenan
 
 function BrandingSection({ data, canManage, tenantId, onSaved }: { data: TenantSettingsResponse; canManage: boolean; tenantId: string; onSaved: () => void }) {
   const [form, setForm] = useState<BrandForm>({ brandDisplayName: data.settings.brandDisplayName, brandPrimaryColor: data.settings.brandPrimaryColor, brandSecondaryColor: data.settings.brandSecondaryColor });
+  const [logoError, setLogoError] = useState<string | null>(null);
   const update = useMutation({ mutationFn: () => settingsApi.update(tenantId, { ...form, expectedRevision: data.settings.revision }), onSuccess: onSaved });
-  return <section className="portal-card settings-card"><h2>Merchant branding</h2><p className="portal-muted">Brand colors and display name are safe configuration values. Private logo uploads are deferred until secure object storage is verified.</p>
+  const logo = useMutation({ mutationFn: (file: File) => settingsApi.uploadLogo(tenantId, file), onSuccess: onSaved });
+  const chooseLogo = (file: File | undefined) => {
+    if (!file) return;
+    setLogoError(file.size > 5 * 1024 * 1024 ? "The logo must be 5 MB or smaller." : null);
+    if (file.size > 5 * 1024 * 1024) return;
+    logo.mutate(file);
+  };
+  return <section className="portal-card settings-card"><h2>Merchant branding</h2><p className="portal-muted">Logo files are stored privately in ImageKit and delivered to authorized screens as short-lived optimized WebP URLs.</p>
     <div className="settings-grid"><label>Brand display name<input value={form.brandDisplayName ?? ""} disabled={!canManage} onChange={(event) => setForm((current) => ({ ...current, brandDisplayName: event.target.value }))} maxLength={160} /></label>
       <label>Primary color<input type="text" placeholder="#1D4ED8" value={form.brandPrimaryColor ?? ""} disabled={!canManage} onChange={(event) => setForm((current) => ({ ...current, brandPrimaryColor: event.target.value || null }))} maxLength={7} /></label>
       <label>Secondary color<input type="text" placeholder="#0F172A" value={form.brandSecondaryColor ?? ""} disabled={!canManage} onChange={(event) => setForm((current) => ({ ...current, brandSecondaryColor: event.target.value || null }))} maxLength={7} /></label>
+      <label>Company logo<input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" disabled={!canManage || logo.isPending} onChange={(event) => { chooseLogo(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+        <small className="portal-muted">PNG, JPEG, WebP, or safe SVG; maximum 5 MB.</small></label>
     </div>
+    {data.settings.brandLogoUrl && <img src={data.settings.brandLogoUrl} alt="Company logo" style={{ maxWidth: 180, maxHeight: 96, objectFit: "contain", borderRadius: 10, marginTop: 12 }} />}
     <p className="portal-muted">Preview <span className="branding-preview" style={{ backgroundColor: form.brandPrimaryColor ?? "#1D4ED8", borderColor: form.brandSecondaryColor ?? "#0F172A" }}>{form.brandDisplayName || data.tenant.name}</span></p>
     {update.error && <p className="portal-error" role="alert">{message(update.error)}</p>}
+    {logoError && <p className="portal-error" role="alert">{logoError}</p>}
+    {logo.error && <p className="portal-error" role="alert">{message(logo.error)}</p>}
     {update.isSuccess && <p className="portal-success" role="status">Branding saved.</p>}
     {canManage && <button className="shipping-button" disabled={update.isPending} onClick={() => update.mutate()}>Save branding</button>}
   </section>;

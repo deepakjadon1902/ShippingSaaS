@@ -11,6 +11,7 @@ type OrderCounts = DayCount & { confirmed: Count; cancelled: Count; awaiting: Co
 type ShipmentCounts = { providerId: string; name: string; status: ShipmentStatus; total: Count;
   stale: Count; failed: Count; attention: Count; failedLabels: Count };
 type TrackingCounts = DayCount & { status: "DELIVERY_ATTEMPTED" | "EXCEPTION" | "RTO_INITIATED" };
+type TatAverage = { averageSeconds: Count | null };
 const maximumCouriers = 25;
 
 export function orderAnalyticsQuery(tenantId: string, range: DashboardPeriod) {
@@ -47,6 +48,14 @@ export function deliveryAnalyticsQuery(tenantId: string, range: DashboardPeriod)
     GROUP BY day`;
 }
 
+export function tatAnalyticsQuery(tenantId: string, range: DashboardPeriod) {
+  return Prisma.sql`SELECT AVG(TIMESTAMPDIFF(SECOND, s.booked_at, t.status_at)) AS averageSeconds
+    FROM tracking_syncs t STRAIGHT_JOIN shipments s ON s.tenant_id = t.tenant_id AND s.provider_id = t.provider_id AND s.id = t.shipment_id
+    WHERE t.tenant_id = ${tenantId} AND t.status = 'DELIVERED' AND t.status_at IS NOT NULL
+      AND t.status_at >= s.booked_at AND s.booked_at >= ${range.start} AND s.booked_at < ${range.end}
+      AND t.status_at <= ${range.now} AND s.state <> 'CANCELLED'`;
+}
+
 function operationsQuery(tenantId: string, range: DashboardPeriod) {
   return Prisma.sql`WITH scoped_shipments AS (
     SELECT s.id, s.provider_id FROM shipments s WHERE s.tenant_id = ${tenantId} AND s.state <> 'CANCELLED'
@@ -80,6 +89,7 @@ export async function dashboardAnalytics(db: Prisma.TransactionClient, tenantId:
   const bookings = await db.$queryRaw<DayCount[]>`SELECT ${bookingDay} AS day, COUNT(*) AS total FROM shipments s
     WHERE s.tenant_id = ${tenantId} AND s.booked_at >= ${range.start} AND s.booked_at < ${range.end} GROUP BY day`;
   const deliveries = await db.$queryRaw<DayCount[]>(deliveryAnalyticsQuery(tenantId, range));
+  const [tat] = await db.$queryRaw<TatAverage[]>(tatAnalyticsQuery(tenantId, range));
   const tracking = await db.$queryRaw<TrackingCounts[]>(trackingAnalyticsQuery(tenantId, range));
   const [operations] = await db.$queryRaw<{ reconciliation: Count; importRows: Count; pendingJobs: Count }[]>(operationsQuery(tenantId, range));
   const assignments = await db.tenantCourierAssignment.findMany({ where: { tenantId, active: true }, take: maximumCouriers + 1,
@@ -118,6 +128,7 @@ export async function dashboardAnalytics(db: Prisma.TransactionClient, tenantId:
     orders: { ...orderTotals, today: range.days.includes(range.today) ? orderDays.get(range.today) ?? 0 : null,
       importRows: Number(operations?.importRows ?? 0) },
     shipments: { ...shipmentTotals, byStatus },
+    averageTatHours: tat?.averageSeconds == null ? null : Number(tat.averageSeconds) / 3600,
     operations: { reconciliation: Number(operations?.reconciliation ?? 0), pendingJobs: Number(operations?.pendingJobs ?? 0) },
     couriers: [...couriers.values()].sort((a, b) => b.volume - a.volume || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
       .slice(0, maximumCouriers).map(({ rtoDelivered, ...row }) => ({ ...row, resolved: row.delivered + rtoDelivered })),

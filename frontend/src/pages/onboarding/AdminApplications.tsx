@@ -11,7 +11,7 @@ export function ApplicationQueue({ assignments = false }: { assignments?: boolea
   const list = useInfiniteQuery({
     queryKey: ["platform", "applications", filters], gcTime: 0, initialPageParam: undefined as string | undefined,
     queryFn: ({ signal, pageParam }) => onboardingApi.list(signal, pageParam, filters.q, filters.state),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    getNextPageParam: (page) => page.nextCursor ?? undefined, refetchOnMount: "always", refetchOnWindowFocus: "always",
   });
   const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
   const path = assignments ? "/admin/assignments/" : "/admin/approvals/";
@@ -35,7 +35,7 @@ export function ApplicationQueue({ assignments = false }: { assignments?: boolea
         <thead><tr><th>Business</th><th>Application</th><th>Submitted</th><th>Assigned plan</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.tenant.id}>
           <th scope="row"><Link className="onboarding-link" to={path + row.tenant.id}>{row.tenant.name}</Link></th>
-          <td><span className="shipping-tag">{states[row.state]}</span></td>
+          <td><span className="shipping-tag">{row.verificationStatus.replaceAll("_", " ")}</span><br />{states[row.state]}</td>
           <td>{row.submittedAt ? date(row.submittedAt) : "Awaiting submission"}</td>
           <td>{row.planName ?? "Unassigned"}</td>
         </tr>)}</tbody>
@@ -199,6 +199,7 @@ export function AdminApplication({ assignments }: { assignments: boolean }) {
     </Link>
     <Card title={tenant.name}>
       <dl className="onboarding-facts">
+        <div><dt>Verification status</dt><dd><span className="shipping-tag">{tenant.verificationStatus.replaceAll("_", " ")}</span></dd></div>
         <div><dt>Business status</dt><dd>{statusNames[tenant.status]}</dd></div>
         <div><dt>Application status</dt><dd><span className="shipping-tag">{state ? states[state] : "No application on file"}</span></dd></div>
         <div><dt>Last submission</dt><dd>{application?.submittedAt ? date(application.submittedAt) : "Awaiting submission"}</dd></div>
@@ -208,6 +209,13 @@ export function AdminApplication({ assignments }: { assignments: boolean }) {
       </dl>
     </Card>
     {latest && <Card title="Latest submission"><SubmissionDetails submission={latest} /></Card>}
+    <Card title="Legal documents">
+      {request.data.documents.length ? <ul className="onboarding-list">{request.data.documents.map((document) => <li key={document.id}>
+        <strong>{document.category.replaceAll("_", " ")}</strong><span>{document.originalFilename} Â· {document.mimeType} Â· {(document.byteSize / 1024 / 1024).toFixed(2)} MB</span>
+        <a className="onboarding-link" href={onboardingApi.adminDocumentUrl(tenant.id, document.id)}>Secure preview/download</a>
+        <time dateTime={document.createdAt}>{date(document.createdAt)}</time>
+      </li>)}</ul> : <p>No legal documents have been uploaded.</p>}
+    </Card>
     {tenant.status === "PENDING" && state === "PENDING_APPROVAL" && latest && <ReviewForm id={tenant.id} revision={latest.revision} refresh={refresh} />}
     {configurable && <Configuration detail={request.data} refresh={refresh} />}
     {!configurable && assigned.length > 0 && <Card title="Courier assignments">

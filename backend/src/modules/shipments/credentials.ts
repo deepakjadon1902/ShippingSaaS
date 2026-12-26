@@ -58,9 +58,12 @@ export function courierVault(env: NodeJS.ProcessEnv) {
 
 export type CourierRuntime = {
   registry: ProviderRegistry; environment: CourierEnvironment; vault?: CredentialVault; timeoutMs: number; logger?: Pick<Logger, "info">;
+  /** Backend-only credentials for providers that expose a normalized public/aggregator tracking API. */
+  platformSecrets?: ReadonlyMap<string, Secrets>;
 };
-export function courierRuntime(registry: ProviderRegistry, env: AppConfig["environment"], source: NodeJS.ProcessEnv = {}, logger?: CourierRuntime["logger"]): CourierRuntime {
-  return { registry, environment: env === "production" ? "LIVE" : "SANDBOX", vault: courierVault(source), timeoutMs: 7000, logger };
+export function courierRuntime(registry: ProviderRegistry, env: AppConfig["environment"], source: NodeJS.ProcessEnv = {}, logger?: CourierRuntime["logger"],
+  platformSecrets: ReadonlyMap<string, Secrets> = new Map()): CourierRuntime {
+  return { registry, environment: env === "production" ? "LIVE" : "SANDBOX", vault: courierVault(source), timeoutMs: 7000, logger, platformSecrets };
 }
 export const credentialSlot = (tenant: string, provider: string, env: CourierEnvironment) => `${tenant}:${provider}:${env}`;
 

@@ -25,9 +25,9 @@ export const clientPages: readonly PortalPage[] = [
 
 export const adminPages: readonly PortalPage[] = [
   { path: "", label: "Platform overview", icon: LayoutGrid },
-  { path: "businesses", label: "Businesses", icon: Building2, permission: "platform.clients.read" },
+  { path: "businesses", label: "Tenants", icon: Building2, permission: "platform.clients.read" },
   { path: "access", label: "Access management", icon: UsersRound, permission: "platform.clients.read" },
-  { path: "approvals", label: "Business approvals", icon: ClipboardCheck, permission: "platform.clients.manage", empty: "The business review queue will appear when the approval workflow is available." },
+  { path: "approvals", label: "Tenant verification", icon: ClipboardCheck, permission: "platform.clients.manage", empty: "The tenant verification queue will appear when registrations are available." },
   { path: "plans", label: "Plans", icon: Archive, permission: "platform.subscriptions.manage", empty: "Plans will appear when subscription configuration is available." },
   { path: "couriers", label: "Courier providers", icon: Truck, permission: "platform.couriers.manage", empty: "Verified courier providers will appear when integrations are configured." },
   { path: "assignments", label: "Service assignments", icon: Package, permission: "platform.couriers.manage", empty: "Business service assignments will appear when they are enabled." },

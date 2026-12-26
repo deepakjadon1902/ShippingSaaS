@@ -2,6 +2,8 @@ import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
 import type { SessionIdentity, Sessions } from "../auth/sessions.js";
 import { lockUser } from "../auth/persistence.js";
 import { hasBillingAccess } from "../billing/state.js";
+import { effectiveSubscription } from "../billing/state.js";
+import { verificationStatus } from "../onboarding/verification.js";
 import { ApiError } from "../../middleware/errors.js";
 import { allowedMemberRoles, checkPermission, effectivePermissions, missing,
   selectableTenant, unavailable, type TenantPermission } from "./permissions.js";
@@ -108,15 +110,27 @@ export async function tenantMembership(db: Prisma.TransactionClient, userId: str
   if (member?.status !== "ACTIVE") throw missing();
   if (!selectableTenant(member.tenant.status)) throw unavailable();
   const paidAccess = await tenantPaidAccess(db, tenantId);
-  return { tenant: member.tenant, role: member.role, permissions: effectivePermissions(member.role, member.tenant.status, paidAccess),
-    assignableRoles: allowedMemberRoles(member.role) };
+  const [application, subscription] = await Promise.all([
+    db.businessApplication.findUnique({ where: { tenantId }, select: { state: true } }),
+    db.businessSubscription.findUnique({ where: { tenantId }, select: { state: true, periodEnd: true, graceUntil: true, hold: true, currentCheckoutId: true, renewalFailedAt: true, cancelAtEnd: true, cancelledAt: true } }),
+  ]);
+  return { tenant: { ...member.tenant, verificationStatus: verificationStatus(application?.state, member.tenant.status) }, role: member.role,
+    permissions: effectivePermissions(member.role, member.tenant.status, paidAccess), assignableRoles: allowedMemberRoles(member.role),
+    subscriptionState: subscription ? effectiveSubscription(subscription, new Date()) : null, paidAccess };
 }
 
 export async function tenantPaidAccess(db: Prisma.TransactionClient, tenantId: string) {
-  const subscription = await db.businessSubscription.findUnique({ where: { tenantId }, select: {
+  const [subscription, application] = await Promise.all([
+    db.businessSubscription.findUnique({ where: { tenantId }, select: {
     hold: true, periodEnd: true, graceUntil: true, renewalFailedAt: true, cancelAtEnd: true, cancelledAt: true, currentCheckoutId: true,
-  } });
-  return !subscription || (!subscription.currentCheckoutId && !subscription.hold) || hasBillingAccess(subscription);
+    } }),
+    db.businessApplication.findUnique({ where: { tenantId }, select: { tenantId: true } }),
+  ]);
+  // Preserve operational access for pre-onboarding tenants created before the
+  // billing workflow existed. Every new tenant is created with an application,
+  // so new tenants require a verified, paid subscription.
+  if (!subscription && !application) return true;
+  return Boolean(subscription && (!subscription.currentCheckoutId && !subscription.hold || hasBillingAccess(subscription)));
 }
 
 export type VerifiedTenant = Awaited<ReturnType<TenantScope["context"]>>;

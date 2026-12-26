@@ -2,15 +2,15 @@ import { strict as assert } from "node:assert";
 import { createHmac, randomUUID } from "node:crypto";
 import { parseEnv } from "../src/config/env.js";
 import type { PrismaClient } from "../src/generated/prisma/client.js";
-import { createRazorpay, type GatewayOrder, type GatewayPayment } from "../src/modules/billing/razorpay.js";
+import { createCashfree, type GatewayOrder, type GatewayPayment } from "../src/modules/billing/cashfree.js";
 
 export const fixtureCredentials = {
-  key: "rzp_test_ProtocolFixture", secret: "integration-only-key-sentinel", webhook: "integration-only-webhook-sentinel",
-  account: "acc_ProtocolFixture", mode: "test" as const,
+  clientId: "cashfree_ProtocolFixture", clientSecret: "integration-only-key-sentinel", webhook: "integration-only-webhook-sentinel",
+  mode: "sandbox" as const, apiVersion: "2025-01-01",
 };
-const digest = (key: string, value: string) => createHmac("sha256", key).update(value).digest("hex");
-export const signature = (order: string, payment: string) => digest(fixtureCredentials.secret, `${order}|${payment}`);
-export const webhookSignature = (raw: string) => digest(fixtureCredentials.webhook, raw);
+export const webhookTimestamp = "1735000000000";
+export const webhookSignature = (raw: string, timestamp = webhookTimestamp) => createHmac("sha256", fixtureCredentials.webhook)
+  .update(timestamp).update(raw).digest("base64");
 export const providerId = (prefix: string) => `${prefix}_Fixture${randomUUID().replaceAll("-", "")}`;
 
 export function billingTestDatabase(raw?: string) {
@@ -27,31 +27,39 @@ export function gatewayFixture() {
   const faults = { lostCreateResponse: false, unavailable: false, missingReceiptLookup: false };
   const transport: typeof fetch = async (source, options) => {
     const url = new URL(String(source));
-    assert.equal(url.origin, "https://api.razorpay.com");
-    assert.equal(new Headers(options?.headers).get("Authorization"),
-      `Basic ${Buffer.from(`${fixtureCredentials.key}:${fixtureCredentials.secret}`).toString("base64")}`);
+    assert.equal(url.origin, "https://sandbox.cashfree.com");
+    assert.equal(new Headers(options?.headers).get("x-client-id"), fixtureCredentials.clientId);
+    assert.equal(new Headers(options?.headers).get("x-client-secret"), fixtureCredentials.clientSecret);
     hits.push(`${options?.method} ${url.pathname}`);
     if (faults.unavailable) return new Response(null, { status: 503 });
-    if (url.pathname === "/v1/orders" && options?.method === "POST") {
-      const body = JSON.parse(String(options.body)) as { receipt: string; currency: string; amount: number; partial_payment: boolean };
-      assert.equal(body.partial_payment, false);
-      if ([...orders.values()].some((order) => order.receipt === body.receipt)) return new Response(null, { status: 400 });
-      const { receipt, currency, amount } = body;
-      const order = { id: providerId("order"), receipt, currency, amount, status: "created" as const };
+    if (url.pathname === "/pg/orders" && options?.method === "POST") {
+      const body = JSON.parse(String(options.body)) as { order_id: string; order_currency: string; order_amount: number };
+      if ([...orders.values()].some((order) => order.receipt === body.order_id)) return new Response(null, { status: 400 });
+      const order = { id: body.order_id, receipt: body.order_id, currency: body.order_currency, amount: Math.round(body.order_amount * 100),
+        status: "created" as const, paymentSessionId: body.order_id };
       orders.set(order.id, order);
       if (faults.lostCreateResponse) return new Response(null, { status: 503 });
-      return Response.json(order);
+      return Response.json({ order_id: order.id, order_amount: body.order_amount, order_currency: order.currency, order_status: "ACTIVE",
+        payment_session_id: order.paymentSessionId });
     }
-    if (url.pathname === "/v1/orders") {
-      return Response.json({ items: faults.missingReceiptLookup ? [] : [...orders.values()].filter((order) => order.receipt === url.searchParams.get("receipt")) });
-    }
-    const [, , collection, key, action] = url.pathname.split("/");
-    const found = collection === "payments" ? payments.get(key ?? "") : orders.get(key ?? "");
+    const parts = url.pathname.split("/");
+    const key = parts[3] ?? "";
+    const found = orders.get(key);
     if (!found) return new Response(null, { status: 404 });
-    if (action === "payments") return Response.json({ items: [...payments.values()].filter((payment) => payment.order_id === key) });
-    return Response.json(found);
+    if (parts[4] === "payments") {
+      if (parts[5]) {
+        const payment = payments.get(parts[5]);
+        return payment ? Response.json({ cf_payment_id: payment.id, order_id: payment.order_id, payment_amount: payment.amount / 100,
+          payment_currency: payment.currency, payment_status: payment.status === "captured" ? "SUCCESS" : payment.status.toUpperCase() }) : new Response(null, { status: 404 });
+      }
+      return Response.json([...payments.values()].filter((payment) => payment.order_id === key).map((payment) => ({ cf_payment_id: payment.id,
+        order_id: payment.order_id, payment_amount: payment.amount / 100, payment_currency: payment.currency,
+        payment_status: payment.status === "captured" ? "SUCCESS" : payment.status.toUpperCase() })));
+    }
+    return Response.json({ order_id: found.id, order_amount: found.amount / 100, order_currency: found.currency,
+      order_status: found.status === "paid" ? "PAID" : "ACTIVE", payment_session_id: found.paymentSessionId });
   };
-  const gateway = createRazorpay(fixtureCredentials, transport);
+  const gateway = createCashfree(fixtureCredentials, transport);
   assert.ok(gateway);
   return {
     gateway, hits, faults, orders, payments,
@@ -69,9 +77,9 @@ export function gatewayFixture() {
   };
 }
 
-export function rawEvent(kind: string, paymentId: string, label = randomUUID()) {
-  return JSON.stringify({ entity: "event", account_id: fixtureCredentials.account, event: kind, fixtureLabel: label,
-    payload: kind.startsWith("refund.") ? { refund: { entity: { payment_id: paymentId } } } : { payment: { entity: { id: paymentId } } } }, null, 2);
+export function rawEvent(kind: string, paymentId: string, orderId?: string) {
+  return JSON.stringify({ type: kind, data: { order: { order_id: orderId || "order_fixture" },
+    payment: { cf_payment_id: paymentId, order_id: orderId || "order_fixture" } } }, null, 2);
 }
 
 export async function paymentPendingBusiness(db: PrismaClient, fixtureId: string, ownerId: string) {

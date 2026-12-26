@@ -37,4 +37,4 @@ Use this checklist only with an isolated environment. Phase 24 did not deploy to
 - [ ] Obtain written approval after staging acceptance. Phase 24 is not that approval.
 - [ ] Capture an encrypted database backup and verify key access before any migration.
 - [ ] Review migration SQL, grants, DNS/TLS change, rollback artifact, monitoring and incident owner.
-- [ ] Keep live Razorpay, courier and email enablement as separately approved changes.
+- [ ] Keep live Cashfree, courier and email enablement as separately approved changes.

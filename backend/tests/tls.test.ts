@@ -31,6 +31,8 @@ test("remote strict TLS without sslcert uses Node's default CA store", () => {
 
   const options = buildDatabaseOptions(config.database!);
   assert.deepEqual(options.ssl, { rejectUnauthorized: true });
+  assert.equal(options.minimumIdle, options.connectionLimit);
+  assert.equal(options.idleTimeout, 0);
 
   // Construct the real Prisma adapter without connecting or authenticating.
   const adapter = new PrismaMariaDb(options);

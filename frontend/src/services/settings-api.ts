@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sessionMutation } from "./auth-api";
+import { sessionMutation, sessionUpload } from "./auth-api";
 import { api } from "./browser-api";
 import type { BusinessInput } from "./tenant-api";
 
@@ -7,7 +7,8 @@ const tenantSettings = z.object({
   tenantId: z.uuid(), timezone: z.string(), dateFormat: z.string(), timeFormat: z.string(), currency: z.string(), weightUnit: z.string(), dimensionUnit: z.string(),
   defaultPackageLength: z.number().nullable(), defaultPackageWidth: z.number().nullable(), defaultPackageHeight: z.number().nullable(), defaultPackageWeight: z.number().nullable(),
   defaultLabelFormat: z.string(), defaultOrderFilter: z.string(), defaultShipmentFilter: z.string(), brandDisplayName: z.string().nullable(),
-  brandPrimaryColor: z.string().nullable(), brandSecondaryColor: z.string().nullable(), revision: z.number(), createdAt: z.string(), updatedAt: z.string(),
+  brandPrimaryColor: z.string().nullable(), brandSecondaryColor: z.string().nullable(), brandLogoUrl: z.string().nullable(),
+  revision: z.number(), createdAt: z.string(), updatedAt: z.string(),
 });
 const tenant = z.object({ id: z.uuid(), name: z.string(), legalName: z.string().nullable(), contactEmail: z.string().nullable(), contactPhone: z.string().nullable(),
   addressLine1: z.string().nullable(), addressLine2: z.string().nullable(), city: z.string().nullable(), region: z.string().nullable(), postalCode: z.string().nullable(),
@@ -29,6 +30,7 @@ export const settingsApi = {
   get: (tenantId: string, signal: AbortSignal) => api.request(tenantPath(tenantId), tenantResponse, { signal }),
   updateProfile: (tenantId: string, data: BusinessInput) => sessionMutation(`/tenants/${encodeURIComponent(tenantId)}`, tenant, "PATCH", data),
   update: (tenantId: string, data: Record<string, unknown>) => sessionMutation(tenantPath(tenantId), tenantSettings, "PATCH", data),
+  uploadLogo: (tenantId: string, file: File) => sessionUpload(`${tenantPath(tenantId)}/logo?${new URLSearchParams({ filename: file.name })}`, tenantSettings, file, file.type),
 };
 
 export const platformSettingsApi = {

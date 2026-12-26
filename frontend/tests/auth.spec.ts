@@ -43,8 +43,8 @@ test("browser registration, protected identity, cookie privacy and sign out work
 
 test("email and reset routes keep tokens out of navigation and show accessible recovery states", async ({ page }) => {
   await page.goto("/reset-password");
-  await expect(page.getByRole("alert")).toHaveText("Open the link in your password reset email to continue.");
-  await page.getByRole("link", { name: "Request a new reset link" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Verify the code from your email on the forgot password page to continue.");
+  await page.getByRole("link", { name: "Request a new reset code" }).click();
   await expect(page.getByRole("heading", { name: "Forgot password?" })).toBeVisible();
   await page.goto("/verify-email#token=local-browser-fixture");
   await expect(page.getByRole("button", { name: "Verify email address" })).toBeVisible();

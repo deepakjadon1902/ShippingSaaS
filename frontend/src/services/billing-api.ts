@@ -3,7 +3,7 @@ import { sessionMutation } from "./auth-api";
 import { api, apiBaseUrl } from "./browser-api";
 import { tenantStatus } from "./onboarding-api";
 
-export const intervals = z.enum(["MONTHLY", "ANNUAL"]);
+export const intervals = z.enum(["MONTHLY", "THREE_MONTH", "SIX_MONTH", "ANNUAL"]);
 export const subscriptionStates = z.enum(["PENDING_PAYMENT", "ACTIVE", "PAST_DUE", "GRACE_PERIOD", "EXPIRED", "CANCELLED", "SUSPENDED"]);
 export const paymentStates = z.enum(["PENDING", "FAILED", "CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED"]);
 export const jobStates = z.enum(["QUEUED", "RUNNING", "DONE", "DEAD"]);
@@ -11,13 +11,14 @@ const hold = z.enum(["ADMIN", "REFUND"]).nullable();
 const featureList = z.array(z.string());
 const plan = z.object({ id: z.uuid(), name: z.string(), description: z.string(), serviceLimit: z.number(),
   enabled: z.boolean(), billingEnabled: z.boolean(), monthlyAmount: z.number().nullable(), annualAmount: z.number().nullable(),
+  threeMonthAmount: z.number().nullable(), sixMonthAmount: z.number().nullable(),
   billingCurrency: z.literal("INR"), billingFeatures: featureList.nullable(), billingRevision: z.number(),
   taxBasisPoints: z.number().nullable(), graceDays: z.number() });
 const terms = z.object({ planName: z.string(), amount: z.number(), currency: z.literal("INR") });
 const checkout = terms.extend({ id: z.uuid(), planId: z.uuid(), interval: intervals, taxAmount: z.number().nullable(),
   state: z.enum(["CREATING", "OPEN", "CONFIRMING", "FAILED", "PAID", "NEEDS_REVIEW"]), createdAt: z.string(),
   features: featureList, serviceLimit: z.number() });
-const launchable = checkout.extend({ launch: z.object({ orderId: z.string(), key: z.string() }).nullable() });
+const launchable = checkout.extend({ launch: z.object({ orderId: z.string(), paymentSessionId: z.string(), mode: z.enum(["test", "live"]) }).nullable() });
 const tenant = z.object({ id: z.uuid(), name: z.string(), status: tenantStatus });
 const subscription = z.object({ tenant, state: subscriptionStates, periodEnd: z.string().nullable(), hold });
 const summary = z.object({ tenant, providerMode: z.enum(["test", "live"]).nullable(), subscription: z.object({
@@ -37,12 +38,12 @@ const webhook = z.object({ id: z.uuid(), kind: z.string(), receivedAt: z.string(
   outcome: z.string().nullable(), jobState: jobStates.nullable(), lastError: z.string().nullable() });
 
 export type BillingPlan = z.infer<typeof plan>;
-export type BillingPlanInput = Pick<BillingPlan, "billingEnabled" | "monthlyAmount" | "annualAmount" | "graceDays" | "taxBasisPoints" | "billingRevision"> & { billingFeatures: string[] };
+export type BillingPlanInput = Pick<BillingPlan, "billingEnabled" | "monthlyAmount" | "annualAmount" | "threeMonthAmount" | "sixMonthAmount" | "graceDays" | "taxBasisPoints" | "billingRevision"> & { billingFeatures: string[] };
 export type BillingSummary = z.infer<typeof summary>;
 export type Checkout = z.infer<typeof launchable>;
 export type Interval = z.infer<typeof intervals>;
 export interface CheckoutSelection { planId: string; interval: Interval; planRevision: number }
-export interface CheckoutResult { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }
+export interface CheckoutResult { cashfree_order_id: string; cf_payment_id?: string }
 
 function paged<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, cursor?: string, filters?: Record<string, string | undefined>) {
   const values = new URLSearchParams();

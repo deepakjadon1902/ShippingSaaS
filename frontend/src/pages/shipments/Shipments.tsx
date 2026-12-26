@@ -15,18 +15,49 @@ export function ShipmentList({ tenant }: { tenant: string }) {
   const to = search.get("to") || undefined;
   const state = search.get("state") || undefined;
   const status = search.get("status") || undefined;
+  const providerId = search.get("providerId") || undefined;
+  const queryText = search.get("q") || undefined;
+  const [draftQuery, setDraftQuery] = useState(queryText ?? "");
+  const providers = useQuery({
+    queryKey: [...shippingKey(tenant), "providers"],
+    queryFn: ({ signal }) => shipmentsApi.providers(tenant, signal),
+    staleTime: 60_000,
+    retry: false,
+  });
+  function applyFilters(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const next = new URLSearchParams(search);
+    const value = draftQuery.trim();
+    if (value) next.set("q", value); else next.delete("q");
+    setSearch(next);
+  }
+  function clearFilters() {
+    setDraftQuery("");
+    setSearch({});
+  }
   return <div className="onboarding-space">
-    {(from || to || state || status) && <p className="onboarding-note">{state === "CANCELLED" ? "Cancelled shipments" : "Shipment bookings"}
+    {(from || to || state || status || providerId || queryText) && <p className="onboarding-note">{state === "CANCELLED" ? "Cancelled shipments" : "Shipment bookings"}
       {from || to ? ` · ${from ?? "Earlier"} to ${to ?? "Latest"} (IST)` : ""} · <Link className="onboarding-link" to="/app/shipments">Clear filters</Link></p>}
-    <label className="onboarding-form">Shipment status<select value={status ?? (state === "CANCELLED" ? state : "")} onChange={(event) => {
-      const next = new URLSearchParams(search);
-      next.delete("state");
-      if (event.target.value) next.set("status", event.target.value); else next.delete("status");
-      setSearch(next);
-    }}><option value="">All shipment statuses</option>{shipmentStatuses.options.map((value) =>
-      <option key={value} value={value}>{statusLabels[value]}</option>)}</select></label>
-    <BillingRecords title="Shipment list" queryKey={[...shippingKey(tenant), "list", from, to, state, status]}
-      load={(signal, cursor) => shipmentsApi.list(tenant, signal, cursor, { from, to, state, status })}
+    <form className="onboarding-filter" onSubmit={applyFilters} aria-label="Shipment filters">
+      <label className="onboarding-form">Search shipments<input type="search" value={draftQuery} maxLength={120}
+        placeholder="AWB, customer, phone, or order reference" onChange={(event) => setDraftQuery(event.target.value)} /></label>
+      <label className="onboarding-form">Courier<select value={providerId ?? ""} onChange={(event) => {
+        const next = new URLSearchParams(search);
+        if (event.target.value) next.set("providerId", event.target.value); else next.delete("providerId");
+        setSearch(next);
+      }}><option value="">All couriers</option>{providers.data?.items.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
+      <label className="onboarding-form">Operational status<select value={status ?? ""} onChange={(event) => {
+        const next = new URLSearchParams(search);
+        next.delete("state");
+        if (event.target.value) next.set("status", event.target.value); else next.delete("status");
+        setSearch(next);
+      }}><option value="">All statuses</option>{shipmentStatuses.options.map((value) =>
+        <option key={value} value={value}>{statusLabels[value]}</option>)}</select></label>
+      <div className="onboarding-controls"><button className="shipping-button" type="submit">Search</button>
+        <button className="shipping-button secondary" type="button" onClick={clearFilters}>Clear</button></div>
+    </form>
+    <BillingRecords title="Shipment list" queryKey={[...shippingKey(tenant), "list", from, to, state, status, providerId, queryText]}
+      load={(signal, cursor) => shipmentsApi.list(tenant, signal, cursor, { from, to, state, status, providerId, q: queryText })}
     render={(row) => <><Link className="onboarding-link" to={`/app/shipments/${row.id}`}>{row.order.merchantNumber}</Link>
       <span>{row.provider.name} · {statusLabels[row.status]} · {label(row.environment)}</span><span>AWB {row.awb}</span><span>{date(row.bookedAt)}</span></>} />
   </div>;

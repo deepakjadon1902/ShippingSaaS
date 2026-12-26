@@ -10,12 +10,12 @@ import { createAuthRouter } from "../src/modules/auth/router.js";
 import { resolveSession } from "../src/modules/auth/session-middleware.js";
 import { Sessions } from "../src/modules/auth/sessions.js";
 import { runBillingJob } from "../src/modules/billing/jobs.js";
-import { orderId } from "../src/modules/billing/razorpay.js";
+import { orderId } from "../src/modules/billing/cashfree.js";
 import { createWebhookRouter } from "../src/modules/billing/webhooks.js";
 import { createPlatformRouter } from "../src/modules/tenancy/platform.js";
 import { createTenantRouter } from "../src/modules/tenancy/router.js";
 import { TenantScope } from "../src/modules/tenancy/scope.js";
-import { billingTestDatabase, gatewayFixture, rawEvent, signature, webhookSignature } from "./razorpay-fixture.js";
+import { billingTestDatabase, gatewayFixture, rawEvent, webhookSignature } from "./cashfree-fixture.js";
 import { createCourierFixture, browserCodes, trackingBrowserCodes } from "./courier-fixture.js";
 import { createTrackingWebhooks } from "../src/modules/tracking/webhooks.js";
 import { browserLabelCode, browserLabelVault } from "./label-browser-fixture.js";
@@ -48,10 +48,10 @@ fixtureApp.post("/__fixtures/billing/observe", express.json({ limit: "1kb" }), a
   const checkout = await db.billingCheckout.findUniqueOrThrow({ where: { orderId: order } });
   const payment = [...fixture.payments.values()].find((row) => row.order_id === order && row.status === status) ?? fixture.observe(order, status);
   if (deliver) {
-    const body = rawEvent(`payment.${status}`, payment.id);
+    const body = rawEvent(`PAYMENT_${status.toUpperCase()}_WEBHOOK`, payment.id, order);
     const eventId = `browser_${checkout.id}_${randomUUID()}`;
-    const response = await fetch(`http://127.0.0.1:${config.port}/api/v1/webhooks/razorpay`, { method: "POST", body,
-      headers: { "Content-Type": "application/json", "X-Razorpay-Event-Id": eventId, "X-Razorpay-Signature": webhookSignature(body) } });
+    const response = await fetch(`http://127.0.0.1:${config.port}/api/v1/webhooks/cashfree`, { method: "POST", body,
+      headers: { "Content-Type": "application/json", "x-webhook-id": eventId, "x-webhook-timestamp": "1735000000000", "x-webhook-signature": webhookSignature(body) } });
     if (response.status !== 202) { res.sendStatus(502); return; }
     const event = await db.billingWebhook.findUniqueOrThrow({ where: { providerEventId: eventId } });
     const job = await db.billingJob.update({ where: { dedupeKey: `webhook:${event.id}` }, data: {
@@ -59,7 +59,7 @@ fixtureApp.post("/__fixtures/billing/observe", express.json({ limit: "1kb" }), a
     } });
     if (!(await runBillingJob(db, gateway, job)).ok) { res.sendStatus(502); return; }
   }
-  res.json({ razorpay_order_id: order, razorpay_payment_id: payment.id, razorpay_signature: signature(order, payment.id) });
+  res.json({ cashfree_order_id: order, cf_payment_id: payment.id });
 });
 fixtureApp.use(createApp(config, { logger, checkReadiness: checkSchemaBaseline(db), auth: createAuthRouter({ database: db, config: auth, logger }),
   tenants: createTenantRouter(scope, session, gateway, undefined, courier, labelStorage), platform: createPlatformRouter(scope, session, courier, labelStorage),

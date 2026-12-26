@@ -6,10 +6,11 @@ import express from "express";
 import { createApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import { parseAuthEnv } from "../src/config/auth-env.js";
-import { parseRazorpayEnv } from "../src/modules/billing/razorpay.js";
+import { parseCashfreeEnv } from "../src/modules/billing/cashfree.js";
 import { createLogger } from "../src/config/logger.js";
 import { requireSessionCsrf, sessionCookieSettings } from "../src/middleware/auth-boundary.js";
 import { errorHandler } from "../src/middleware/errors.js";
+import { dailyLoginLimit } from "../src/modules/auth/persistence.js";
 
 const frontendOrigin = "https://shipping.example.test";
 const config = parseEnv({ APP_ENV: "test", ALLOWED_ORIGINS: frontendOrigin, LOG_LEVEL: "silent" });
@@ -47,18 +48,22 @@ test("validates hosted environment configuration and parses an encoded database 
   );
 });
 
+test("successful sign-in budget is ten per account per UTC day", () => {
+  assert.equal(dailyLoginLimit, 10);
+});
+
 test("hosted auth rejects absent or invalid secrets and live payment activation is explicit", () => {
   const production = parseEnv({ APP_ENV: "production", DATABASE_URL: "mysql://app:placeholder@127.0.0.1:3307/shipping",
     ALLOWED_ORIGINS: frontendOrigin });
   assert.throws(() => parseAuthEnv({}, production), /requires AUTH_SECRET/);
   assert.throws(() => parseAuthEnv({ AUTH_SECRET: "synthetic-invalid" }, production), /AUTH_SECRET/);
   assert.equal(parseAuthEnv({ AUTH_SECRET: randomBytes(32).toString("hex") }, production).secureCookies, true);
-  const live = { RAZORPAY_MODE: "live", RAZORPAY_KEY_ID: "rzp_live_fixture", RAZORPAY_KEY_SECRET: "synthetic-payment-test",
-    RAZORPAY_WEBHOOK_SECRET: "synthetic-webhook-test", RAZORPAY_ACCOUNT_ID: "acc_fixture" };
-  assert.equal(parseRazorpayEnv(live, "production"), undefined);
-  assert.throws(() => parseRazorpayEnv(live, "staging"), /incompatible/);
-  assert.throws(() => parseRazorpayEnv({ RAZORPAY_LIVE_ENABLED: "true" }, "production"), /explicitly configured/);
-  assert.throws(() => parseRazorpayEnv({ ...live, RAZORPAY_LIVE_ENABLED: "true" }, "staging"), /explicitly configured/);
+  const live = { CASHFREE_MODE: "production", CASHFREE_CLIENT_ID: "cashfree_fixture", CASHFREE_CLIENT_SECRET: "synthetic-payment-test",
+    CASHFREE_WEBHOOK_SECRET: "synthetic-webhook-test" };
+  assert.equal(parseCashfreeEnv(live, "production"), undefined);
+  assert.throws(() => parseCashfreeEnv(live, "staging"), /incompatible/);
+  assert.throws(() => parseCashfreeEnv({ CASHFREE_LIVE_ENABLED: "true" }, "production"), /explicitly configured/);
+  assert.throws(() => parseCashfreeEnv({ ...live, CASHFREE_LIVE_ENABLED: "true" }, "staging"), /explicitly configured/);
 });
 
 test("readiness distinguishes schema and workers without exposing diagnostics", async (t) => {

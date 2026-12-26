@@ -6,6 +6,7 @@ import { auditPlatform, type AdminActor } from "../onboarding/history.js";
 import { missing } from "../tenancy/permissions.js";
 import type { TenantActor } from "../tenancy/scope.js";
 import { effectiveSubscription } from "./state.js";
+import { providerUnavailable } from "./cashfree.js";
 
 export const day = 86_400_000;
 const earlyRenewal = 14 * day;
@@ -39,7 +40,8 @@ export async function recordState(db: Prisma.TransactionClient, row: BusinessSub
 
 export function nextPeriod(start: Date, interval: BillingInterval) {
   const date = new Date(start);
-  const intendedMonth = date.getUTCMonth() + (interval === "MONTHLY" ? 1 : 12);
+  const months = interval === "MONTHLY" ? 1 : interval === "ANNUAL" ? 12 : interval === "THREE_MONTH" ? 3 : 6;
+  const intendedMonth = date.getUTCMonth() + months;
   date.setUTCMonth(intendedMonth, 1);
   const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
   date.setUTCDate(Math.min(start.getUTCDate(), lastDay));
@@ -47,7 +49,7 @@ export function nextPeriod(start: Date, interval: BillingInterval) {
 }
 
 export const planSelect = { id: true, name: true, description: true, enabled: true, billingEnabled: true, monthlyAmount: true,
-  annualAmount: true, billingCurrency: true, billingFeatures: true, billingRevision: true, taxBasisPoints: true,
+  annualAmount: true, threeMonthAmount: true, sixMonthAmount: true, billingCurrency: true, billingFeatures: true, billingRevision: true, taxBasisPoints: true,
   graceDays: true, serviceLimit: true } satisfies Prisma.OnboardingPlanSelect;
 
 export const noEligibility = () => new ApiError(409, "CHECKOUT_INELIGIBLE", "This business or plan is unavailable for checkout.");
@@ -60,7 +62,7 @@ export async function recentCheckoutNeedsReview(db: Prisma.TransactionClient, te
 
 export async function reserveCheckout(db: Prisma.TransactionClient, actor: TenantActor, tenantId: string, input: {
   planId: string; interval: BillingInterval; planRevision: number;
-}, key: string, now = new Date()) {
+}, key: string, now = new Date(), gatewayAvailable = true, freeCheckoutsEnabled = false) {
   const [tenant, sub, open, previous] = await Promise.all([
     db.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { status: true, application: true } }),
     db.businessSubscription.findUnique({ where: { tenantId } }),
@@ -82,10 +84,10 @@ export async function reserveCheckout(db: Prisma.TransactionClient, actor: Tenan
     throw new ApiError(409, "CHECKOUT_NEEDS_REVIEW", "The latest captured payment requires review before another checkout.");
   }
   const app = tenant.application;
-  if (!sub?.periodEnd && (tenant.status !== "PENDING" || app?.state !== "PAYMENT_PENDING" || app.assignedPlanId !== input.planId)) {
-    // Existing active businesses with no billing history use the eligible catalog.
-    if (tenant.status !== "ACTIVE" || sub?.currentCheckoutId) throw noEligibility();
-  }
+  const verifiedPending = tenant.status === "PENDING" && app &&
+    ["ADMIN_APPROVED", "PLAN_ASSIGNED", "SERVICES_ASSIGNED", "PAYMENT_PENDING"].includes(app.state);
+  if (!sub?.periodEnd && !((tenant.status === "ACTIVE" || verifiedPending) && !sub?.currentCheckoutId)) throw noEligibility();
+  if (verifiedPending && app?.state === "PAYMENT_PENDING" && app.assignedPlanId !== input.planId) throw noEligibility();
   if (sub?.periodEnd && tenant.status !== "ACTIVE") throw noEligibility();
   if (sub?.periodEnd && sub.periodEnd > now && sub.hold !== "REFUND") {
     const current = sub.currentCheckoutId ? await db.billingCheckout.findUnique({ where: { id: sub.currentCheckoutId } }) : null;
@@ -95,8 +97,10 @@ export async function reserveCheckout(db: Prisma.TransactionClient, actor: Tenan
   }
   await db.$queryRaw`SELECT id FROM onboarding_plans WHERE id = ${input.planId} FOR UPDATE`;
   const plan = await db.onboardingPlan.findUnique({ where: { id: input.planId }, select: planSelect });
-  const amount = input.interval === "MONTHLY" ? plan?.monthlyAmount : plan?.annualAmount;
-  if (!plan?.enabled || !plan.billingEnabled || !amount) throw noEligibility();
+  const amount = input.interval === "MONTHLY" ? plan?.monthlyAmount : input.interval === "ANNUAL" ? plan?.annualAmount :
+    input.interval === "THREE_MONTH" ? plan?.threeMonthAmount : plan?.sixMonthAmount;
+  if (!plan?.enabled || !plan.billingEnabled || amount === null || amount === undefined) throw noEligibility();
+  if (!gatewayAvailable && (!freeCheckoutsEnabled || amount !== 0)) throw providerUnavailable();
   if (plan.billingRevision !== input.planRevision) throw new ApiError(409, "STALE_BILLING_PLAN", "The plan terms changed. Refresh to review the latest price.");
   const serviceLimit = tenant.status === "PENDING" ? Math.min(app?.serviceLimit ?? 0, plan.serviceLimit) : plan.serviceLimit;
   const assignments = await db.tenantCourierAssignment.count({ where: { tenantId, active: true } });

@@ -26,7 +26,7 @@ export function Businesses() {
         {tenants.map(({ tenant, role }) => <li key={tenant.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
           <div>
             <p className="break-words font-semibold">{tenant.name}</p>
-            <p className="text-sm text-slate-300">{statusNames[tenant.status]} · {roleNames[role]}</p>
+            <p className="text-sm text-slate-300">{tenant.verificationStatus === "VERIFIED" && <span className="mr-1 text-emerald-300">✓ Verified</span>}{statusNames[tenant.status]} · {roleNames[role]}</p>
           </div>
           <Button variant="outline" disabled={select.isPending || tenant.status === "SUSPENDED"}
             onClick={() => select.mutate(tenant.id)}

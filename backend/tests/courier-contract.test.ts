@@ -21,16 +21,17 @@ const reference = { awb: "SFSYNTHETIC01", providerRef: "SYNTHETIC-ORDER" };
 const parcel = { courier: "dtdc", trackingNumber: "SYNTHETIC-15" };
 const noNetwork: typeof fetch = async () => { assert.fail("This test must not contact a courier"); };
 
-test("the eight catalog providers expose independent evidence with every live capability disabled", () => {
+test("the eight catalog providers expose independent evidence with live access disabled", () => {
   const codes = ["delhivery", "dtdc", "shree-maruti", "ekart", "shadowfax", "blue-dart", "india-post", "trackcourier"];
   for (const code of codes) {
     const matrix = capabilityEvidence(code);
     assert.equal(matrix.length, evidenceKinds.length);
-    assert.ok(matrix.every((entry) => !entry.liveEnabled && !entry.liveAccountVerified && !entry.sandboxVerified));
+    assert.ok(matrix.every((entry) => !entry.liveEnabled && !entry.liveAccountVerified));
     for (const entry of matrix.filter((item) => item.documented)) assert.equal(new URL(entry.source!).protocol, "https:");
   }
   assert.equal(capabilityEvidence("shadowfax").find((entry) => entry.kind === "TRACKING")?.reason, "SANDBOX_REQUIRED");
-  assert.equal(capabilityEvidence("trackcourier").find((entry) => entry.kind === "WEBHOOKS")?.implementation, "CONTRACT_COMPONENT");
+  assert.equal(capabilityEvidence("trackcourier").find((entry) => entry.kind === "TRACKING")?.implementation, "ADAPTER");
+  assert.equal(capabilityEvidence("trackcourier").find((entry) => entry.kind === "TRACKING")?.sandboxVerified, true);
   assert.deepEqual(capabilityEvidence("toString"), []);
 });
 

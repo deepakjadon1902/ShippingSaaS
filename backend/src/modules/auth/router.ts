@@ -12,13 +12,15 @@ import { createGoogleProvider, GoogleFlow, type GoogleProvider } from "./google.
 import type { AuthRequest } from "./persistence.js";
 import { equalTokens, isToken, newToken, readCookie, sign } from "./security.js";
 import { resolveSession } from "./session-middleware.js";
-import { emailInput, linkInput, loginInput, opaque, registerInput, resetInput, tokenInput, validate } from "./validation.js";
+import { changePasswordInput, emailInput, linkInput, loginInput, opaque, registerInput, resetInput, resetOtpInput, tokenInput, validate } from "./validation.js";
 
 const csrfTtl = 30 * 60_000;
 const oauthTtl = 10 * 60_000;
 const methodsWithNoWrite = new Set(["GET", "HEAD", "OPTIONS"]);
 const callbackQuery = z.object({ state: opaque, code: z.string().min(1).max(2048).optional(),
   error: z.string().min(1).max(120).optional() });
+const googleStartQuery = z.strictObject({ returnTo: z.enum(["/onboarding/start", "/onboarding/register", "/account", "/businesses", "/admin"]).optional() });
+type GoogleReturnPath = "/onboarding/start" | "/onboarding/register" | "/account" | "/businesses" | "/admin";
 
 function requestContext(req: Request, res: Response): AuthRequest {
   return { requestId: String(res.getHeader("X-Request-ID")), ip: req.ip ?? req.socket.remoteAddress ?? "unknown" };
@@ -49,6 +51,7 @@ export function createAuthRouter({ database, config, logger, mailer, googleProvi
   const cookiePrefix = config.secureCookies ? "__Host-" : "";
   const csrfCookie = `${cookiePrefix}brajmart_csrf`;
   const googleCookie = `${cookiePrefix}brajmart_oauth`;
+  const googleReturnCookie = `${cookiePrefix}brajmart_oauth_return`;
   const credentials = new Credentials(database, config, mailer ?? createAuthMailer(config.mail), logger, publicMailResponseMs);
   const provider = googleProvider ?? (config.google ? createGoogleProvider(config.google) : undefined);
   const google = provider ? new GoogleFlow(database, config, provider, credentials) : undefined;
@@ -105,6 +108,7 @@ export function createAuthRouter({ database, config, logger, mailer, googleProvi
     await credentials.sessions.logout(requestContext(req, res), authenticatedSession(res));
     res.clearCookie(sessionCookie.name, sessionCookie.options);
     res.clearCookie(googleCookie, sessionCookie.options);
+    res.clearCookie(googleReturnCookie, sessionCookie.options);
     res.status(204).end();
   });
   router.post("/verify-email", async (req, res) => {
@@ -121,10 +125,20 @@ export function createAuthRouter({ database, config, logger, mailer, googleProvi
     await credentials.resetPassword(requestContext(req, res), validate(resetInput, req.body));
     res.status(204).end();
   });
+  router.post("/forgot-password/verify", async (req, res) => {
+    const token = await credentials.verifyResetOtp(requestContext(req, res), validate(resetOtpInput, req.body));
+    res.json({ data: { token } });
+  });
+  router.post("/change-password", requireAuthenticatedSession, async (req, res) => {
+    await credentials.changePassword(requestContext(req, res), authenticatedSession(res), validate(changePasswordInput, req.body));
+    res.status(204).end();
+  });
   router.get("/google", async (req, res) => {
     if (!google) throw new ApiError(503, "GOOGLE_UNAVAILABLE", "Google sign-in is unavailable.");
+    const { returnTo = "/onboarding/start" } = validate(googleStartQuery, req.query);
     const attempt = await google.start(requestContext(req, res));
     res.cookie(googleCookie, attempt.browser, { ...sessionCookie.options, maxAge: oauthTtl });
+    res.cookie(googleReturnCookie, returnTo, { ...sessionCookie.options, maxAge: oauthTtl });
     res.redirect(302, attempt.authorizationUrl);
   });
   router.post("/google/link", requireAuthenticatedSession, async (req, res) => {
@@ -137,30 +151,50 @@ export function createAuthRouter({ database, config, logger, mailer, googleProvi
   });
   router.get("/google/callback", async (req, res) => {
     if (!google) throw new ApiError(503, "GOOGLE_UNAVAILABLE", "Google sign-in is unavailable.");
+    const requestedReturnPath = readCookie(req, googleReturnCookie);
+    const returnPath: GoogleReturnPath = requestedReturnPath === "/admin" || requestedReturnPath === "/businesses" || requestedReturnPath === "/onboarding/start" || requestedReturnPath === "/onboarding/register"
+      ? requestedReturnPath : "/account";
+    const clearGoogleCookies = () => {
+      res.clearCookie(googleCookie, sessionCookie.options);
+      res.clearCookie(googleReturnCookie, sessionCookie.options);
+    };
+    const failurePath = (linking: boolean) => linking ? "/account?error=google_failed"
+      : `${returnPath === "/admin" ? "/admin/login" : returnPath === "/onboarding/register" || returnPath === "/businesses" ? "/register" : "/login"}?error=google_failed`;
     const parsed = callbackQuery.safeParse(req.query);
-    if (!parsed.success) throw new ApiError(400, "GOOGLE_FAILED", "Google sign-in could not be completed.");
+    if (!parsed.success) {
+      clearGoogleCookies();
+      redirect(res, failurePath(false));
+      return;
+    }
     const request = requestContext(req, res);
     const current = verifiedSession(res);
-    const claim = await google.claim(request, parsed.data.state, readCookie(req, googleCookie), current).catch(async (error: unknown) => {
-      if (error instanceof ApiError && error.code === "GOOGLE_FAILED") await google.rejected(request, false);
-      throw error;
-    });
-    res.clearCookie(googleCookie, sessionCookie.options);
+    let claim: Awaited<ReturnType<GoogleFlow["claim"]>>;
+    try {
+      claim = await google.claim(request, parsed.data.state, readCookie(req, googleCookie), current);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "GOOGLE_FAILED") throw error;
+      await google.rejected(request, false);
+      clearGoogleCookies();
+      redirect(res, failurePath(false));
+      return;
+    }
+    clearGoogleCookies();
     const linking = Boolean(claim.linkPasswordHash);
-    const failurePath = linking ? "/account?error=google_failed" : "/login?error=google_failed";
     if (parsed.data.error || !parsed.data.code) {
       await google.rejected(request, linking, linking ? current?.userId : undefined);
-      redirect(res, failurePath);
+      redirect(res, failurePath(linking));
       return;
     }
     try {
-      const issued = await google.finish(request, claim, parsed.data.code, current);
+      const issued = await google.finish(request, claim, parsed.data.code, current, returnPath === "/admin");
       setSession(res, issued);
-      redirect(res, "/account");
+      redirect(res, linking ? "/account" : returnPath);
     } catch (error) {
       await google.rejected(request, linking, linking ? current?.userId : undefined);
       redirect(res, error instanceof ApiError && error.code === "GOOGLE_LINK_REQUIRED"
-        ? "/login?error=google_link_required" : failurePath);
+        ? `${returnPath === "/admin" ? "/admin/login" : "/login"}?error=google_link_required`
+        : error instanceof ApiError && error.code === "GOOGLE_ADMIN_REQUIRED"
+          ? "/admin/login?error=google_admin_required" : failurePath(linking));
     }
   });
   return router;

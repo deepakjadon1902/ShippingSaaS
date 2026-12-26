@@ -1,13 +1,16 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ArrowRight, CalendarDays, Clock3, RefreshCw } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { ArrowRight, Clock3 } from "lucide-react";
+import { useState } from "react";
 import { Link, Navigate } from "react-router";
-import { dashboardApi, periods, type DashboardActivity, type DashboardActivityPage, type DashboardAttention, type DashboardFilter, type DashboardShipmentStatus } from "@/services/dashboard-api";
+import { dashboardApi, type DashboardActivity, type DashboardActivityPage, type DashboardAttention, type DashboardFilter, type DashboardShipmentStatus } from "@/services/dashboard-api";
 import type { TenantContext } from "@/services/tenant-api";
 import { roleNames, statusNames } from "../business/shared";
 import { PortalFailure } from "../portal/PortalShell";
 import { isUnauthorized } from "../portal/guards";
 import { ShipmentDistribution, ShipmentTrends } from "./charts";
+import { ActiveConsignments } from "./ActiveConsignments";
+import { OperationsHeader, WorkspaceTabs } from "./dashboard-actions";
+import { DashboardDateFilter } from "./dashboard-filters";
 import { CourierPerformance, DashboardMetrics, dayText, statusLabels, timestampText } from "./metrics";
 import "./dashboard.css";
 
@@ -19,36 +22,6 @@ const eventLabels: Record<string, string> = {
 
 function DashboardLoading({ label }: { label: string }) {
   return <div className="portal-card dashboard-skeleton" role="status" aria-label={label}><span /><span /><span /></div>;
-}
-
-export function DashboardDateFilter({ selected, change, today }: { selected: DashboardFilter; change: (value: DashboardFilter) => void; today?: string }) {
-  const [period, setPeriod] = useState<keyof typeof periods>(selected.period);
-  const [error, setError] = useState("");
-  function apply(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const from = String(fields.get("from") ?? "");
-    const to = String(fields.get("to") ?? "");
-    if (!from || !to || from > to || (today && to > today) || (Date.parse(to) - Date.parse(from)) / 86_400_000 >= 93) {
-      setError("Choose up to 93 days through today, with an end date on or after the start date.");
-      return;
-    }
-    setError("");
-    change({ period: "custom", from, to });
-  }
-  return <form className="dashboard-filters" onSubmit={apply}>
-    <label><span><CalendarDays size={15} aria-hidden /> Date range</span><select value={period} onChange={(event) => {
-      const next = event.target.value as keyof typeof periods;
-      setPeriod(next); setError("");
-      if (next !== "custom") change({ period: next });
-    }}>{Object.entries(periods).map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select></label>
-    {period === "custom" && <>
-      <label>Start date<input type="date" name="from" min="2000-01-01" max={today} required defaultValue={selected.period === "custom" ? selected.from : ""} /></label>
-      <label>End date<input type="date" name="to" min="2000-01-01" max={today} required defaultValue={selected.period === "custom" ? selected.to : ""} /></label>
-      <button className="shipping-button" type="submit">Apply dates</button>
-    </>}
-    {error && <p className="portal-error" role="alert">{error}</p>}
-  </form>;
 }
 
 function attentionDetails(item: DashboardAttention) {
@@ -89,6 +62,7 @@ function ActivityList({ items }: { items: DashboardActivity[] }) {
 
 export function OperationalDashboard({ context }: { context: TenantContext }) {
   const [filter, setFilter] = useState<DashboardFilter>({ period: "last7" });
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const { tenant, role } = context;
   const queryKey = ["businesses", "dashboard", tenant.id, filter] as const;
   const analytics = useQuery({ ...refreshOptions, queryKey: [...queryKey, "analytics"],
@@ -103,14 +77,14 @@ export function OperationalDashboard({ context }: { context: TenantContext }) {
   const data = analytics.data;
   const refreshing = analytics.isFetching || attention.isFetching || activity.isRefetching;
   function refresh() {
+    setRefreshNonce((value) => value + 1);
     void analytics.refetch(); void attention.refetch(); void activity.refetch();
   }
   return <div className="dashboard">
+    <OperationsHeader refreshing={refreshing} refresh={refresh} />
     <section className="portal-card dashboard-toolbar" aria-label="Dashboard filters">
       <div className="dashboard-section-head dashboard-business">
         <div><h2>{tenant.name}</h2><p className="dashboard-note">{statusNames[tenant.status]} · {roleNames[role]}</p></div>
-        <button className="shipping-button secondary" type="button" onClick={refresh} disabled={refreshing}>
-          <RefreshCw size={15} aria-hidden />{refreshing ? "Refreshing…" : "Refresh data"}</button>
       </div>
       <DashboardDateFilter selected={filter} change={setFilter} today={data?.window.today} />
       {data && <p className="dashboard-note dashboard-window"><span>{dayText(data.window.from)}{data.window.from !== data.window.to ? ` – ${dayText(data.window.to)}` : ""} · IST</span>
@@ -118,8 +92,15 @@ export function OperationalDashboard({ context }: { context: TenantContext }) {
     </section>
     {analytics.error ? <PortalFailure error={analytics.error} retry={() => { void analytics.refetch(); }} /> : data ? <>
       <DashboardMetrics data={data} />
+      <WorkspaceTabs today={data.window.today} counts={{
+        all: data.shipments.total,
+        today: data.trends.find((row) => row.day === data.window.today)?.bookings ?? 0,
+        delayed: data.shipments.byStatus.EXCEPTION,
+        rto: data.shipments.byStatus.RTO_INITIATED + data.shipments.byStatus.RTO_IN_TRANSIT + data.shipments.byStatus.RTO_DELIVERED,
+      }} />
       <div className="dashboard-visuals"><ShipmentTrends days={data.trends} /><ShipmentDistribution data={data} /></div>
       <CourierPerformance couriers={data.couriers} truncated={data.couriersTruncated} />
+      <ActiveConsignments tenant={tenant.id} from={data.window.from} to={data.window.to} refreshNonce={refreshNonce} />
     </> : <DashboardLoading label="Loading dashboard metrics" />}
     <div className="dashboard-feeds">
       <section className="portal-card dashboard-panel"><div><h2>Attention required</h2>

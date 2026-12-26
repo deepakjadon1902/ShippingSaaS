@@ -25,7 +25,7 @@ import { createTenantRouter } from "../src/modules/tenancy/router.js";
 import { TenantScope } from "../src/modules/tenancy/scope.js";
 import { cleanupCourier, createCourierFixture, fixtureSecret, readyOrders, seedCourier, signTrackingFixture } from "./courier-fixture.js";
 import { cleanupOrders, orderFixture } from "./order-fixture.js";
-import { billingTestDatabase } from "./razorpay-fixture.js";
+import { billingTestDatabase } from "./cashfree-fixture.js";
 
 const origin = "http://127.0.0.1:5173";
 

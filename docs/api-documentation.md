@@ -114,7 +114,7 @@ Paths are relative to `/api/v1`. Owner endpoints require the selected business a
 | --- | --- |
 | `GET /tenants/:tenantId/billing` | Current entitlement, pending checkout, and eligible terms. Only launchable checkouts expose the public key and order ID. |
 | `POST /tenants/:tenantId/billing/checkout` | UUID `Idempotency-Key`. Body `planId`, `planRevision`, `interval` (`MONTHLY` or `ANNUAL`). Returns the existing or new attempt. 202 means the attempt is saved and the order is being linked. |
-| `POST /tenants/:tenantId/billing/checkout/:checkoutId/confirm` | Body `razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature`. Returns 202 after validation. Verified reconciliation determines fulfilment. |
+| `POST /tenants/:tenantId/billing/checkout/:checkoutId/confirm` | Body `cashfree_order_id`, optional `cf_payment_id`. The server fetches and validates the Cashfree order/payment; browser success is never trusted. Returns 202 after validation. |
 | `POST /tenants/:tenantId/billing/cancel` | Empty object. Schedules cancellation at the end of the term. Returns 204. |
 | `GET /tenants/:tenantId/billing/payments`, `.../invoices`, `.../history` | Paginated payment, invoice and lifecycle records. |
 | `GET /tenants/:tenantId/billing/invoices/:invoiceId/download` | Authorized printable HTML billing record. |
@@ -125,7 +125,7 @@ Paths are relative to `/api/v1`. Owner endpoints require the selected business a
 | `PATCH /platform/billing/subscriptions/:tenantId/hold` | `suspended` and `reason` (`ACCOUNT_REVIEW` or `ACCOUNT_RESOLVED`). Audited hold or release. Returns 204. |
 | `GET /platform/billing/jobs`, `.../webhooks` | Paginated reconciliation and inbox status. Jobs support `state` and `kind`. |
 | `POST /platform/billing/jobs/:jobId/retry` | Empty object. Requeues eligible work. Returns 202. |
-| `POST /webhooks/razorpay` | Provider-to-server only. Validates raw JSON with `X-Razorpay-Signature` and `X-Razorpay-Event-Id`. Returns 202 after durable acceptance or duplicate acknowledgment. |
+| `POST /webhooks/cashfree` | Provider-to-server only. Validates the exact raw JSON with `x-webhook-timestamp` and `x-webhook-signature`, stores an idempotent inbox event, and queues reconciliation. Returns 202 after durable acceptance or duplicate acknowledgment. |
 
 See the [subscription lifecycle, invoice model and reconciliation design](phase-reports/phase-6.md).
 

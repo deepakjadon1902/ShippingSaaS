@@ -21,6 +21,8 @@ import { mountPlatformNotifications } from "../notifications/router.js";
 import { mountPlatformSupport } from "../support/router.js";
 import { mountPlatformSettings } from "../settings/router.js";
 import { mountAutomationAdmin } from "../automation/router.js";
+import { mountPlatformDocuments } from "../documents/router.js";
+import type { DocumentVault } from "../documents/storage.js";
 import type { LabelVault } from "../labels/storage.js";
 import { courierRuntime, type CourierRuntime } from "../shipments/credentials.js";
 import { verifiedAdapters } from "../shipments/providers.js";
@@ -28,6 +30,8 @@ import { changeStatus } from "./lifecycle.js";
 import { platformPermissions, type PlatformPermission } from "./permissions.js";
 import { authorizePlatformWrite, requirePlatform } from "./platform-access.js";
 import { lockTenant, pageOf, summarySelect, type TenantScope } from "./scope.js";
+import { verificationStatus } from "../onboarding/verification.js";
+import { effectiveSubscription } from "../billing/state.js";
 
 const auditQuery = z.strictObject({
   ...pagination.shape,
@@ -50,7 +54,7 @@ function endExclusiveUtcDay(value: string) {
 }
 
 export function createPlatformRouter(scope: TenantScope, session: RequestHandler, courier: CourierRuntime = courierRuntime(verifiedAdapters, "development"),
-  labelStorage?: LabelVault) {
+  labelStorage?: LabelVault, documentStorage?: DocumentVault) {
   const router = Router();
   router.use(session, requireAuthenticatedSession, enforceSessionMutationCsrf);
   const requirePermission = (permission: PlatformPermission): RequestHandler => async (_req, res, next) => {
@@ -68,10 +72,56 @@ export function createPlatformRouter(scope: TenantScope, session: RequestHandler
     const { cursor, limit, q, status } = validate(businessQuery, req.query);
     const rows = await scope.db.tenant.findMany({
       where: { ...(cursor ? { id: { gt: cursor } } : {}), ...(q ? { name: { contains: q } } : {}), status },
-      select: { ...summarySelect, createdAt: true },
+      select: { ...summarySelect, createdAt: true,
+        application: { select: { state: true, owner: { select: { id: true, name: true, email: true, phone: true, oauthAccounts: { select: { provider: true } } } } } },
+        memberships: { where: { role: "OWNER", status: "ACTIVE" }, take: 1,
+          select: { user: { select: { id: true, name: true, email: true, phone: true, oauthAccounts: { select: { provider: true } } } } } },
+        subscription: { select: { state: true, periodEnd: true, graceUntil: true, hold: true, renewalFailedAt: true, cancelAtEnd: true, cancelledAt: true } },
+      },
       take: limit + 1, orderBy: { id: "asc" },
     });
-    res.json({ data: pageOf(rows, limit, (row) => row.id) });
+    const mapped = rows.map((row) => {
+      const owner = row.application?.owner ?? row.memberships[0]?.user ?? null;
+      const subscriptionStatus = row.subscription ? effectiveSubscription(row.subscription, new Date()) : null;
+      return { id: row.id, name: row.name, status: row.status, createdAt: row.createdAt,
+        verificationStatus: verificationStatus(row.application?.state, row.status),
+        owner: owner ? { id: owner.id, name: owner.name, email: owner.email, phone: owner.phone } : null,
+        registrationMethod: owner?.oauthAccounts.some((account) => account.provider === "google") ? "GOOGLE" : "MANUAL",
+        subscriptionStatus };
+    });
+    res.json({ data: pageOf(mapped, limit, (row) => row.id) });
+  });
+
+  // A user account is not a tenant until the owner creates a business workspace.
+  // Keep these records visible to platform staff without manufacturing a tenant
+  // that has no business details, documents, or verification application yet.
+  router.get("/registrations", requirePermission("platform.clients.read"), async (req, res) => {
+    const query = validate(z.strictObject({ ...pagination.shape, q: z.string().trim().max(120).optional() }), req.query);
+    const rows = await scope.db.user.findMany({
+      where: {
+        ...(query.cursor ? { id: { gt: query.cursor } } : {}),
+        ...(query.q ? { OR: [{ email: { contains: query.q } }, { name: { contains: query.q } }, { businessName: { contains: query.q } }] } : {}),
+        tenantMemberships: { none: { status: { not: "REMOVED" } } },
+      },
+      select: {
+        id: true, name: true, email: true, phone: true, businessName: true, emailVerifiedAt: true, createdAt: true,
+        oauthAccounts: { select: { provider: true } },
+      },
+      take: query.limit + 1,
+      orderBy: { id: "asc" },
+    });
+    const mapped = rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      phone: row.phone,
+      businessName: row.businessName,
+      emailVerifiedAt: row.emailVerifiedAt,
+      createdAt: row.createdAt,
+      registrationMethod: row.oauthAccounts.some((account) => account.provider === "google") ? "GOOGLE" : "MANUAL",
+      state: row.emailVerifiedAt ? "BUSINESS_SETUP_PENDING" : "EMAIL_UNVERIFIED",
+    }));
+    res.json({ data: pageOf(mapped, query.limit, (row) => row.id) });
   });
 
   router.get("/users", requirePermission("platform.clients.read"), async (req, res) => {
@@ -152,6 +202,7 @@ export function createPlatformRouter(scope: TenantScope, session: RequestHandler
     res.json({ data: result });
   });
   mountOnboardingAdmin(router, scope, requirePermission);
+  mountPlatformDocuments(router, scope, requirePermission, documentStorage);
   mountPlatformBilling(router, scope, requirePermission);
   mountImportAdmin(router, scope, requirePermission);
   mountCourierAdmin(router, scope, requirePermission, courier);
@@ -184,7 +235,7 @@ export async function provisionPlatformRole(db: PrismaClient, userId: string, ro
   await db.$transaction(async (tx) => {
     const user = await lockUser(tx, userId);
     if (!user || (role && !user.emailVerifiedAt)) {
-      throw new ApiError(422, "PLATFORM_USER_INVALID", "Use the UUID of an existing verified user.");
+      throw new ApiError(422, "PLATFORM_USER_INVALID", "Use the UUID or email of an existing verified user.");
     }
     const previous = await tx.platformRoleGrant.findUnique({ where: { userId }, select: { role: true } });
     if ((previous?.role ?? null) === role) return;

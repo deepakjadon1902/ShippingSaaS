@@ -28,35 +28,73 @@ function Directory({ canReview }: { canReview: boolean }) {
   const list = useInfiniteQuery({
     queryKey: ["platform", "businesses", filters], initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => platformApi.businesses(signal, pageParam, filters),
-    getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0,
+    getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: "always",
+  });
+  const pendingList = useInfiniteQuery({
+    queryKey: ["platform", "pending-registrations", filters.q], initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => platformApi.pendingRegistrations(signal, pageParam, filters.q),
+    getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: "always",
   });
   const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
-  if (isUnauthorized(list.error)) return <Navigate to="/login" replace />;
+  const pendingRows = pendingList.data?.pages.flatMap((page) => page.items) ?? [];
+  const [newSince] = useState(() => Date.now() - 7 * 24 * 60 * 60 * 1000);
+  if (isUnauthorized(list.error) || isUnauthorized(pendingList.error)) return <Navigate to="/admin/login" replace />;
   if (list.error) return <PortalFailure error={list.error} retry={() => { void list.refetch(); }} />;
+  if (pendingList.error) return <PortalFailure error={pendingList.error} retry={() => { void pendingList.refetch(); }} />;
   return <div className="onboarding-space">
+    <section className="portal-card portal-card-heading">
+      <div><h1>Tenant management</h1><p>Review every registered tenant, verification state, subscription, and business access from one place.</p></div>
+      <div className="onboarding-controls"><button type="button" className="shipping-button secondary" disabled={list.isFetching || pendingList.isFetching}
+        onClick={() => { void list.refetch(); void pendingList.refetch(); }}>{list.isFetching || pendingList.isFetching ? "Refreshing…" : "Refresh tenants"}</button>
+        {canReview && <Link className="shipping-button" to="/admin/approvals">Open verification queue</Link>}</div>
+    </section>
     <form className="portal-card onboarding-filter" onSubmit={(event) => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       setFilters({ q: String(data.get("q")).trim(), status: String(data.get("status")) });
     }}>
-      <label>Search businesses<input name="q" type="search" maxLength={120} /></label>
-      <label>Business status<select name="status"><option value="">All statuses</option>
+      <label>Search tenants<input name="q" type="search" maxLength={120} placeholder="Company, owner, or email" /></label>
+      <label>Tenant status<select name="status"><option value="">All statuses</option>
         {Object.entries(statusNames).map(([status, name]) => <option key={status} value={status}>{name}</option>)}
       </select></label>
       <button className="shipping-button">Apply filters</button>
     </form>
     <section className="portal-card">
-    {list.isPending ? <p role="status">Loading businesses…</p> : rows.length === 0 ? <p>No businesses match these filters.</p> : <div className="portal-table-wrap">
-      <table className="portal-table"><caption className="sr-only">Registered businesses</caption>
-        <thead><tr><th scope="col">Business</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.id}><th scope="row">{canReview ?
-          <Link className="onboarding-link" to={`/admin/approvals/${row.id}`}>{row.name}</Link> : row.name}</th>
-          <td><span className="shipping-tag">{statusNames[row.status]}</span></td><td>{dateFormat.format(new Date(row.createdAt))}</td>
-        </tr>)}</tbody>
+      <div className="portal-card-heading"><div><h2>Incomplete registrations</h2><p>Accounts that have signed up but have not created a business workspace yet. They cannot be verified until business details and documents are submitted.</p></div></div>
+      {pendingList.isPending ? <p role="status">Checking incomplete registrations…</p> : pendingRows.length === 0 ? <p>No incomplete registrations found.</p> : <div className="portal-table-wrap">
+        <table className="portal-table"><caption className="sr-only">Incomplete tenant registrations</caption>
+          <thead><tr><th scope="col">Account</th><th scope="col">Business name</th><th scope="col">Registration</th><th scope="col">Email</th><th scope="col">Started</th><th scope="col">Next step</th></tr></thead>
+          <tbody>{pendingRows.map((row) => <tr key={row.id}>
+            <th scope="row">{row.name}<br /><small>{row.email}</small></th>
+            <td>{row.businessName || "Not provided"}</td>
+            <td>{row.registrationMethod === "GOOGLE" ? "Google" : "Manual"}</td>
+            <td><span className="shipping-tag">{row.state === "EMAIL_UNVERIFIED" ? "EMAIL NOT VERIFIED" : "VERIFIED"}</span></td>
+            <td>{dateFormat.format(new Date(row.createdAt))}</td>
+            <td>{row.state === "EMAIL_UNVERIFIED" ? "Verify email" : "Create business workspace"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {pendingList.hasNextPage && <button className="shipping-button secondary" disabled={pendingList.isFetchingNextPage}
+        onClick={() => { void pendingList.fetchNextPage(); }}>{pendingList.isFetchingNextPage ? "Loading…" : "Load more registrations"}</button>}
+    </section>
+    <section className="portal-card">
+    <div className="portal-card-heading"><div><h2>All tenants</h2><p>{rows.length} tenant{rows.length === 1 ? "" : "s"} loaded in this view. Use Load more to continue through older registrations.</p></div></div>
+    {list.isPending ? <p role="status">Loading tenants…</p> : rows.length === 0 ? <p>No tenants match these filters.</p> : <div className="portal-table-wrap">
+      <table className="portal-table"><caption className="sr-only">Registered tenants</caption>
+        <thead><tr><th scope="col">Tenant</th><th scope="col">Owner</th><th scope="col">Registration</th><th scope="col">Verification</th><th scope="col">Subscription</th><th scope="col">Created</th><th scope="col">Action</th></tr></thead>
+        <tbody>{rows.map((row) => { const isNew = new Date(row.createdAt).getTime() >= newSince; return <tr key={row.id}>
+          <th scope="row">{canReview ? <Link className="onboarding-link" to={`/admin/approvals/${row.id}`}>{row.name}</Link> : row.name}</th>
+          <td>{row.owner ? <>{row.owner.name}<br /><small>{row.owner.email}</small></> : "Unavailable"}</td>
+          <td>{row.registrationMethod === "GOOGLE" ? "Google" : "Manual"}{isNew && <><br /><span className="shipping-tag">NEW</span></>}</td>
+          <td><span className="shipping-tag">{row.verificationStatus.replaceAll("_", " ")}</span><br /><small>{statusNames[row.status]}</small></td>
+          <td>{row.subscriptionStatus?.replaceAll("_", " ") ?? "Not started"}</td>
+          <td>{dateFormat.format(new Date(row.createdAt))}</td>
+          <td>{canReview ? <Link className="onboarding-link" to={`/admin/approvals/${row.id}`}>Review</Link> : "Read only"}</td>
+        </tr>; })}</tbody>
       </table>
     </div>}
     {list.hasNextPage && <button className="shipping-button secondary" disabled={list.isFetchingNextPage}
-      onClick={() => { void list.fetchNextPage(); }}>Load more businesses</button>}
+      onClick={() => { void list.fetchNextPage(); }}>{list.isFetchingNextPage ? "Loading…" : "Load more tenants"}</button>}
     </section>
   </div>;
 }
@@ -68,7 +106,7 @@ function Audit() {
     getNextPageParam: (page) => page.nextCursor ?? undefined, gcTime: 0,
   });
   const rows = audit.data?.pages.flatMap((page) => page.items) ?? [];
-  if (isUnauthorized(audit.error)) return <Navigate to="/login" replace />;
+  if (isUnauthorized(audit.error)) return <Navigate to="/admin/login" replace />;
   if (audit.error) return <PortalFailure error={audit.error} retry={() => { void audit.refetch(); }} />;
   if (audit.isPending) return <p role="status">Loading audit logs…</p>;
   return <section className="portal-card">
@@ -107,8 +145,8 @@ function PlatformPanel({ page, permissions }: { page: PortalPage; permissions: s
   if (page.path === "jobs") return <OperationsWorkspace permissions={permissions} />;
   if (page.path === "audit") return <Audit />;
   if (!page.path) return <PortalMessage title="Platform activity">
-    <p>Open the business directory for current registration records. Operational metrics will appear as shipping and billing features are enabled.</p>
-    <Link className="shipping-button" to="/admin/businesses">View businesses</Link>
+    <p>Open tenant management for current registration records, verification, documents, subscriptions, and access operations.</p>
+    <Link className="shipping-button" to="/admin/businesses">View tenants</Link>
   </PortalMessage>;
   return <PortalMessage title="This area is being prepared"><p>{page.empty}</p></PortalMessage>;
 }
@@ -118,11 +156,12 @@ function PlatformWorkspace({ account, page }: { account: AccountIdentity; page: 
     queryKey: ["platform", "access"], queryFn: ({ signal }) => platformApi.access(signal),
     gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: "always",
   });
-  if (isUnauthorized(access.error)) return <Navigate to="/login" replace />;
+  if (isUnauthorized(access.error)) return <Navigate to="/admin/login" replace />;
   if (access.error) {
     const denied = access.error instanceof ApiError && access.error.details.status === 403;
+    if (denied) return <Navigate to="/admin/login?error=admin_required" replace />;
     return <main className="portal-gate light-ui">
-      {denied ? <AccessDenied back="/app" /> : <PortalFailure error={access.error} retry={() => { void access.refetch(); }} />}
+      <PortalFailure error={access.error} retry={() => { void access.refetch(); }} />
     </main>;
   }
   if (access.isPending || (access.isFetching && !access.isFetchedAfterMount)) return <main className="portal-gate light-ui">
@@ -137,5 +176,5 @@ function PlatformWorkspace({ account, page }: { account: AccountIdentity; page: 
 }
 
 export function AdminPortal({ page }: { page: PortalPage }) {
-  return <RequireAccount>{(account) => <PlatformWorkspace account={account} page={page} />}</RequireAccount>;
+  return <RequireAccount loginPath="/admin/login">{(account) => <PlatformWorkspace account={account} page={page} />}</RequireAccount>;
 }

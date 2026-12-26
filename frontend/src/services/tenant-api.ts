@@ -3,14 +3,16 @@ import { sessionMutation } from "./auth-api";
 import { api } from "./browser-api";
 
 export const roles = z.enum(["OWNER", "MANAGER", "OPERATOR", "VIEWER"]);
-const tenant = z.object({ id: z.uuid(), name: z.string(), status: z.enum(["PENDING", "ACTIVE", "SUSPENDED", "ARCHIVED"]) });
+const tenant = z.object({ id: z.uuid(), name: z.string(), status: z.enum(["PENDING", "ACTIVE", "SUSPENDED", "ARCHIVED"]),
+  verificationStatus: z.enum(["PENDING_VERIFICATION", "VERIFIED", "REJECTED", "ADDITIONAL_INFORMATION_REQUIRED", "SUSPENDED"]).optional() });
 const profile = tenant.extend({
   legalName: z.string().nullable(), contactEmail: z.string().nullable(), contactPhone: z.string().nullable(), addressLine1: z.string().nullable(),
   addressLine2: z.string().nullable(), city: z.string().nullable(), region: z.string().nullable(), postalCode: z.string().nullable(),
   country: z.string().nullable(), website: z.string().nullable(), description: z.string().nullable(), taxId: z.string().nullable(),
   createdAt: z.string(), updatedAt: z.string(),
 });
-const context = z.object({ tenant: profile, userId: z.uuid(), role: roles, permissions: z.array(z.string()), assignableRoles: z.array(roles) });
+const context = z.object({ tenant: profile, userId: z.uuid(), role: roles, permissions: z.array(z.string()), assignableRoles: z.array(roles),
+  subscriptionState: z.enum(["PENDING_PAYMENT", "ACTIVE", "PAST_DUE", "GRACE_PERIOD", "EXPIRED", "CANCELLED", "SUSPENDED"]).nullable().optional(), paidAccess: z.boolean().optional() });
 const entry = z.object({ tenant, role: roles });
 const member = z.object({
   userId: z.uuid(), role: roles, status: z.enum(["ACTIVE", "SUSPENDED", "REMOVED"]),

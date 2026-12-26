@@ -24,6 +24,7 @@ import { NotificationBell } from "./NotificationBell";
 import { SupportDetail, SupportWorkspace } from "../support/SupportWorkspace";
 
 const OperationalDashboard = lazy(async () => ({ default: (await import("../dashboard/OperationalDashboard")).OperationalDashboard }));
+const ReportsWorkspace = lazy(async () => ({ default: (await import("../dashboard/ReportsWorkspace")).ReportsWorkspace }));
 
 function PersonProfile({ account }: { account: AccountIdentity }) {
   return <PortalMessage title="Account details">
@@ -63,12 +64,26 @@ function WorkspacePage({ page, account, context }: { page: PortalPage; account: 
     <p>Select an available business from the switcher, or open your business list to create a workspace.</p>
     <Link className="shipping-button" to="/businesses">Your businesses</Link>
   </PortalMessage>;
-  if (page.permission && !context.permissions.includes(page.permission)) return <AccessDenied back="/app" />;
+  if (page.permission && !context.permissions.includes(page.permission)) {
+    const operational = ["orders.read", "shipments.read", "shipments.create", "tracking.read", "labels.read", "reports.read", "financial.read", "orders.create"].includes(page.permission);
+    if (operational && context.tenant.verificationStatus !== "VERIFIED") return <PortalMessage title="Business verification pending">
+      <p>Your business must be verified before shipping operations become available.</p>
+      <Link className="shipping-button" to="/app/onboarding">Review verification</Link>
+    </PortalMessage>;
+    if (operational && context.subscriptionState !== "ACTIVE" && context.subscriptionState !== "PAST_DUE" && context.subscriptionState !== "GRACE_PERIOD") {
+      return <PortalMessage title="Subscription required">
+        <p>Your subscription has expired or has not been activated. Please renew or choose a plan to continue using shipping services.</p>
+        <Link className="shipping-button" to="/app/billing">Renew subscription</Link>
+      </PortalMessage>;
+    }
+    return <AccessDenied back="/app" />;
+  }
   if (!page.path) return <Overview context={context} />;
   if (page.path === "settings") return <MerchantSettings context={context} />;
   if (page.path === "onboarding") return <OwnerOnboarding id={context.tenant.id} />;
   if (page.path === "billing") return <OwnerBilling id={context.tenant.id} />;
   if (page.path === "financial") return <FinancialWorkspace tenant={context.tenant.id} />;
+  if (page.path === "reports") return <Suspense fallback={<p role="status">Loading reports…</p>}><ReportsWorkspace context={context} /></Suspense>;
   if (page.path === "support") return <SupportWorkspace context={context} />;
   if (page.path === "support/:caseId") return <SupportDetail tenantId={context.tenant.id} caseId={params.caseId ?? ""} />;
   if (page.path === "orders") return <OrderDirectory context={context} />;

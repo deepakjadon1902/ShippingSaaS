@@ -1,6 +1,12 @@
 # Authentication configuration and operation
 
-BrajMart registers owner identities with a normalized unique email, name, phone, business name and Argon2id password hash. Identity data is stored in MariaDB. Registration records the requested business name. Business approval and tenant membership are later workflows.
+BrajMart registers owner identities with a normalized unique email, name, phone, business name and Argon2id password hash. Identity data is stored in MariaDB. Registration records the requested business name. Business approval, private document submission and tenant membership are later workflows. Google identity verification never grants business verification or shipping access by itself.
+
+## Tenant verification and legal documents
+
+- The normalized tenant verification status is derived from the existing onboarding state machine: `PENDING_VERIFICATION`, `VERIFIED`, `REJECTED`, `ADDITIONAL_INFORMATION_REQUIRED` or `SUSPENDED`.
+- Legal documents are stored as encrypted MariaDB blobs using a separate AES-256-GCM document vault. The API never returns public document URLs. Owner and platform-document endpoints require an authenticated session plus tenant ownership or platform permission on every request.
+- Uploads are bounded below 10 MB and validated against the filename extension, declared MIME type and file signature. PDFs, legacy DOC files and DOCX packages are accepted; original bytes are preserved.
 
 ## Sessions and CSRF
 
@@ -17,7 +23,7 @@ BrajMart registers owner identities with a normalized unique email, name, phone,
 
 ## Google OAuth
 
-- Create a Google OAuth web application for the environment. Supply `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and the exact `GOOGLE_REDIRECT_URI`. Register `https://shippingsaas.onrender.com/api/v1/auth/google/callback` for production. For local development with the Vite server on port 8080, register `http://127.0.0.1:8080/api/v1/auth/google/callback`. Use one consistent browser hostname for the login, callback and cookies.
+- Create a Google OAuth web application and register both exact callback URLs: `https://shippingsaas.onrender.com/api/v1/auth/google/callback` for hosted deployments and `http://localhost:5000/api/v1/auth/google/callback` for local development. `GOOGLE_REDIRECT_URI` may contain both values separated by a comma; development selects the localhost URL and staging/production selects the HTTPS URL. Use one consistent browser hostname for the login, callback and cookies.
 - Google Auth Library creates the authorization URL and exchanges the code using S256 PKCE. The callback checks single-use state bound to an HttpOnly browser cookie, nonce, signature, audience, issuer, expiry, and verified email claim. Returning identity is keyed by a digest of the case-sensitive Google subject. New Gmail identities and verified Workspace identities with matching hosted domain can be verified immediately. Other newly created Google identities request local verification.
 - A Google email match with an existing account leads to sign-in and explicit linking. Linking requires a currently authenticated session, local verified email, the current password, and a matching Google email. Callback processing confirms the same session and password version before storing the unique provider-subject mapping. OAuth creates no business approval or role. Google access and refresh tokens are discarded.
 - Google sign-in is hidden when its settings are absent. Local tests use the actual library to inspect the generated URL and a separate deterministic provider fixture for the callback and linking. A real Google credential and consent flow are required for live verification. [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [Google Auth Library](https://docs.cloud.google.com/nodejs/docs/reference/google-auth-library/latest)

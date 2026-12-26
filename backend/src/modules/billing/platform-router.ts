@@ -11,11 +11,12 @@ import { billingSummary, invoiceHistory, paymentHistory, subscriptionHistory } f
 import { planSelect, setAdministrativeHold } from "./subscriptions.js";
 
 const manage = "platform.subscriptions.manage";
-const billingPrice = z.number().int().min(100).max(1_000_000_000).nullable();
+const billingPrice = z.number().int().min(0).max(1_000_000_000).nullable();
 const planConfig = z.strictObject({ billingEnabled: z.boolean(), monthlyAmount: billingPrice, annualAmount: billingPrice,
+  threeMonthAmount: billingPrice, sixMonthAmount: billingPrice,
   billingFeatures: z.array(z.string().trim().min(1).max(100)).max(20), graceDays: z.number().int().min(0).max(30),
   taxBasisPoints: z.number().int().min(0).max(10_000).nullable(), billingRevision: z.number().int().nonnegative(),
-}).refine((row) => !row.billingEnabled || row.monthlyAmount !== null || row.annualAmount !== null, "Enable a priced billing interval.");
+}).refine((row) => !row.billingEnabled || row.monthlyAmount !== null || row.annualAmount !== null || row.threeMonthAmount !== null || row.sixMonthAmount !== null, "Enable a priced billing interval.");
 const names = z.string().trim().min(1).max(120).optional();
 const subscriptions = pagination.extend({ q: names, state: z.enum(["PENDING_PAYMENT", "ACTIVE", "PAST_DUE", "GRACE_PERIOD", "EXPIRED", "CANCELLED", "SUSPENDED"]).optional() });
 const payments = pagination.extend({ q: names, state: z.enum(["PENDING", "FAILED", "CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED"]).optional() });
@@ -44,7 +45,8 @@ export function mountPlatformBilling(router: Router, scope: TenantScope, permiss
       const updated = await db.onboardingPlan.update({ where: { id: planId }, data: { ...input,
         billingRevision: { increment: 1 } }, select: planSelect });
       const snapshot = (row: typeof updated) => ({ revision: row.billingRevision, enabled: row.billingEnabled,
-        monthly: row.monthlyAmount, annual: row.annualAmount, graceDays: row.graceDays, taxBasisPoints: row.taxBasisPoints });
+        monthly: row.monthlyAmount, annual: row.annualAmount, threeMonth: row.threeMonthAmount, sixMonth: row.sixMonthAmount,
+        graceDays: row.graceDays, taxBasisPoints: row.taxBasisPoints });
       await auditPlatform(db, admin, "BILLING_PLAN_UPDATED", { planId, from: snapshot(previous), to: snapshot(updated) });
       return updated;
     }, { isolationLevel: "ReadCommitted" });

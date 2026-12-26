@@ -54,7 +54,7 @@ export function redactedResult<T>(result: T, values: Secrets): T {
 }
 
 export function context(access: Access, requestId: string, reference: string, signal: AbortSignal): CallContext {
-  return { secrets: access.secrets, environment: access.credential.environment, requestId, reference, signal };
+  return { secrets: access.secrets, environment: access.credential.environment, requestId, reference, signal, providerCode: access.provider.code };
 }
 
 export async function serviceability(runtime: CourierRuntime, access: Access, snapshot: Snapshot, requestId: string) {

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { checkDatabaseReadiness, createDatabase } from "../src/database/client.js";
 import { isWorkerAvailable, recordWorkerCompletion } from "../src/database/worker-readiness.js";
-import { billingTestDatabase } from "./razorpay-fixture.js";
+import { billingTestDatabase } from "./cashfree-fixture.js";
 
 const execute = promisify(execFile);
 const env = (source: NodeJS.ProcessEnv) => ({
@@ -13,8 +13,8 @@ const env = (source: NodeJS.ProcessEnv) => ({
   APP_ENV: "test",
   NODE_ENV: "test",
   DATABASE_URL: source.TEST_DATABASE_URL,
-  RAZORPAY_MODE: "", RAZORPAY_KEY_ID: "", RAZORPAY_KEY_SECRET: "", RAZORPAY_WEBHOOK_SECRET: "",
-  RAZORPAY_PREVIOUS_WEBHOOK_SECRET: "", RAZORPAY_ACCOUNT_ID: "", RAZORPAY_LIVE_ENABLED: "false",
+  CASHFREE_MODE: "", CASHFREE_CLIENT_ID: "", CASHFREE_CLIENT_SECRET: "", CASHFREE_WEBHOOK_SECRET: "",
+  CASHFREE_PREVIOUS_WEBHOOK_SECRET: "", CASHFREE_LIVE_ENABLED: "false",
   COURIER_ENCRYPTION_KEY_ID: "", COURIER_ENCRYPTION_KEY: "", COURIER_PREVIOUS_KEY_ID: "", COURIER_PREVIOUS_KEY: "",
   LABEL_ENCRYPTION_KEY_ID: "", LABEL_ENCRYPTION_KEY: "", LABEL_PREVIOUS_KEY_ID: "", LABEL_PREVIOUS_KEY: "",
   DOTENV_CONFIG_PATH: ".env.example", LOG_LEVEL: "info",

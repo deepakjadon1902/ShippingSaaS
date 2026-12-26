@@ -1,7 +1,7 @@
 import { hashPassword } from "../src/modules/auth/security.js";
 import { createDatabase } from "../src/database/client.js";
 import { cleanupDashboard, seedDashboard } from "./dashboard-fixture.js";
-import { billingTestDatabase } from "./razorpay-fixture.js";
+import { billingTestDatabase } from "./cashfree-fixture.js";
 
 const [action, run] = process.argv.slice(2);
 if ((action !== "prepare" && action !== "cleanup") || !run || !/^[0-9a-f-]{36}$/.test(run)) throw new Error("Use a valid local dashboard fixture action.");

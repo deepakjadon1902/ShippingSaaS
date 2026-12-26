@@ -4,7 +4,7 @@ import { api } from "./browser-api";
 
 export const periods = {
   today: "Today", yesterday: "Yesterday", last7: "Last 7 days", last30: "Last 30 days",
-  thisMonth: "This month", previousMonth: "Previous month", custom: "Custom range",
+  thisMonth: "This month", previousMonth: "Previous month", all: "All time", custom: "Custom range",
 } as const;
 export type DashboardFilter = { period: Exclude<keyof typeof periods, "custom"> } | { period: "custom"; from: string; to: string };
 export type DashboardShipmentStatus = ShipmentStatus;
@@ -13,6 +13,7 @@ const analytics = z.object({
   window: z.object({ from: z.iso.date(), to: z.iso.date(), today: z.iso.date(), timeZone: z.literal("Asia/Kolkata"), asOf: z.iso.datetime() }),
   orders: z.object({ total: count, awaiting: count, cancelled: count, confirmed: count, today: count.nullable(), importRows: count }),
   shipments: z.object({ total: count, attention: count, stale: count, failedTracking: count, failedLabels: count, byStatus: z.record(shipmentStatuses, count) }),
+  averageTatHours: z.number().nonnegative().nullable(),
   operations: z.object({ reconciliation: count, pendingJobs: count }),
   couriers: z.array(z.object({ id: z.uuid(), name: z.string(), assigned: z.boolean(), volume: count, delivered: count,
     exceptions: count, resolved: count })),

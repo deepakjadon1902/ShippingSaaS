@@ -4,41 +4,46 @@ import { z } from "zod";
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { ApiError } from "../../middleware/errors.js";
 import { uniqueConflict } from "../auth/persistence.js";
-import { paymentId, providerUnavailable, type Gateway } from "./razorpay.js";
+import { orderId, providerUnavailable, type Gateway } from "./cashfree.js";
 import { schedule } from "./subscriptions.js";
 
-const eventId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
-const webhook = z.object({ entity: z.literal("event"), account_id: z.string(),
-  event: z.string().regex(/^[a-z_.]{1,64}$/), payload: z.unknown() });
-const paymentEvent = z.object({ payment: z.object({ entity: z.object({ id: paymentId }) }) });
-const refundEvent = z.object({ refund: z.object({ entity: z.object({ payment_id: paymentId }) }) });
-const paymentEvents = new Set(["payment.authorized", "payment.captured", "payment.failed"]);
+const eventId = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/);
+const webhook = z.object({ type: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/), data: z.unknown() });
+const webhookData = z.object({
+  order: z.object({ order_id: orderId }).passthrough().optional(),
+  payment: z.object({ cf_payment_id: z.union([z.number(), z.string()]), order_id: orderId.optional() }).passthrough().optional(),
+  refund: z.object({ cf_payment_id: z.union([z.number(), z.string()]), order_id: orderId.optional() }).passthrough().optional(),
+}).passthrough();
 
 export function createWebhookRouter(db: PrismaClient, gateway?: Gateway) {
   const router = Router();
-  router.post("/razorpay", raw({ type: "application/json", limit: "128kb", inflate: false }), async (req, res) => {
+  router.post("/cashfree", raw({ type: "application/json", limit: "128kb", inflate: false }), async (req, res) => {
     if (!gateway) throw providerUnavailable();
-    if (!Buffer.isBuffer(req.body) || !gateway.verifyWebhook(req.body, req.get("X-Razorpay-Signature") ?? "")) {
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : undefined;
+    const timestamp = req.get("x-webhook-timestamp") ?? "";
+    if (!rawBody || !gateway.verifyWebhook(rawBody, timestamp, req.get("x-webhook-signature") ?? "")) {
       throw new ApiError(401, "INVALID_WEBHOOK_SIGNATURE", "Webhook signature verification failed.");
     }
-    const identifier = eventId.safeParse(req.get("X-Razorpay-Event-Id"));
     let payload: unknown;
-    try { payload = JSON.parse(req.body.toString("utf8")); } catch { payload = undefined; }
+    try { payload = JSON.parse(rawBody.toString("utf8")); } catch { payload = undefined; }
     const parsed = webhook.safeParse(payload);
-    if (!identifier.success || !parsed.success || parsed.data.account_id !== gateway.accountId) {
+    const details = parsed.success ? webhookData.safeParse(parsed.data.data).data : undefined;
+    if (!parsed.success || !details) {
       throw new ApiError(422, "INVALID_WEBHOOK_EVENT", "The webhook envelope could not be accepted.");
     }
-    const kind = parsed.data.event;
-    let providerPaymentId: string | undefined;
-    if (paymentEvents.has(kind)) providerPaymentId = paymentEvent.safeParse(parsed.data.payload).data?.payment.entity.id;
-    if (kind === "refund.processed") providerPaymentId = refundEvent.safeParse(parsed.data.payload).data?.refund.entity.payment_id;
-    const missingResource = !providerPaymentId && (paymentEvents.has(kind) || kind === "refund.processed");
-    const digest = createHash("sha256").update(req.body).digest("hex");
+    const kind = parsed.data.type;
+    const providerPaymentId = details.payment?.cf_payment_id !== undefined ? String(details.payment.cf_payment_id) :
+      details.refund?.cf_payment_id !== undefined ? String(details.refund.cf_payment_id) : undefined;
+    const providerOrderId = details.order?.order_id || details.payment?.order_id || details.refund?.order_id;
+    const missingResource = !providerPaymentId || !providerOrderId;
+    const digest = createHash("sha256").update(rawBody).digest("hex");
+    const identifier = eventId.safeParse(req.get("x-webhook-id") || req.get("x-idempotency-key") || `cashfree_${digest}`);
+    if (!identifier.success) throw new ApiError(422, "INVALID_WEBHOOK_EVENT", "The webhook identifier could not be accepted.");
     try {
       await db.$transaction(async (tx) => {
-        const row = await tx.billingWebhook.create({ data: { providerEventId: identifier.data, digest, kind, paymentId: providerPaymentId,
-          ...(!providerPaymentId && { processedAt: new Date(), outcome: missingResource ? "INVALID_PAYLOAD" : "IGNORED" }) } });
-        if (providerPaymentId) await schedule(tx, "WEBHOOK", row.id, `webhook:${row.id}`);
+        const row = await tx.billingWebhook.create({ data: { providerEventId: identifier.data, digest, kind, paymentId: providerPaymentId, providerOrderId,
+          ...((!providerPaymentId || !providerOrderId) && { processedAt: new Date(), outcome: missingResource ? "INVALID_PAYLOAD" : "IGNORED" }) } });
+        if (providerPaymentId && providerOrderId) await schedule(tx, "WEBHOOK", row.id, `webhook:${row.id}`);
       });
     } catch (error) {
       if (!uniqueConflict(error)) throw error;

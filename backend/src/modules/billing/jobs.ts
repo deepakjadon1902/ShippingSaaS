@@ -3,8 +3,8 @@ import type { BillingCheckout, BillingJob, BillingJobKind, Prisma, PrismaClient 
 import type { BillingJobState } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import { lockTenant } from "../tenancy/scope.js";
-import { applyPayment, attachOrder, getOrCreateOrder, validateOrder } from "./payments.js";
-import { providerUnavailable, type Gateway } from "./razorpay.js";
+import { applyPayment, attachOrder, customerForCheckout, getOrCreateOrder, validateOrder } from "./payments.js";
+import { providerUnavailable, type Gateway } from "./cashfree.js";
 import { day, recordState } from "./subscriptions.js";
 
 export const maxJobAttempts = 8;
@@ -133,7 +133,7 @@ export async function failJob(db: PrismaClient, job: BillingJob, error: unknown)
 }
 
 async function reconcileCheckout(db: PrismaClient, gateway: Gateway, job: BillingJob, checkout: BillingCheckout) {
-  const order = await getOrCreateOrder(gateway, checkout);
+  const order = await getOrCreateOrder(gateway, checkout, await customerForCheckout(db, checkout));
   validateOrder(checkout, order);
   const payments = await gateway.getPayments(order.id);
   const paid = (pay: { captured: boolean }) => Number(pay.captured);
@@ -155,7 +155,7 @@ async function reconcileCheckout(db: PrismaClient, gateway: Gateway, job: Billin
 async function processWebhook(db: PrismaClient, gateway: Gateway, job: BillingJob) {
   const event = await db.billingWebhook.findUniqueOrThrow({ where: { id: job.subjectId } });
   if (event.processedAt || !event.paymentId) return finishJob(db, job, undefined, async () => {});
-  const payment = await gateway.getPayment(event.paymentId);
+  const payment = await gateway.getPayment(event.paymentId, event.providerOrderId ?? undefined);
   if (payment.id !== event.paymentId) throw new ApiError(422, "BILLING_PAYMENT_MISMATCH", "The payment identifier did not match.");
   const order = payment.order_id ? await gateway.getOrder(payment.order_id) : undefined;
   const checkout = order ? await db.billingCheckout.findUnique({ where: { receipt: order.receipt } }) : null;

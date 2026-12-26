@@ -13,7 +13,12 @@ interface StatusRowProps {
   availableText: string;
   unavailableText: string;
   pending: boolean;
-  error: Error | null;
+  error: unknown;
+}
+
+function retryTransientFailure(failureCount: number, error: unknown) {
+  if (failureCount >= 3) return false;
+  return !(error instanceof ApiError) || error.details.status === 0;
 }
 
 function StatusRow({ icon: Icon, title, availableText, unavailableText, pending, error }: StatusRowProps) {
@@ -43,10 +48,12 @@ export function ServiceStatus() {
   const live = useQuery({
     queryKey: ["foundation", "liveness"],
     queryFn: ({ signal }) => statusApi.liveness(signal),
+    retry: retryTransientFailure, retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 5000), refetchOnMount: "always", refetchOnWindowFocus: "always", refetchInterval: 15000,
   });
   const ready = useQuery({
     queryKey: ["foundation", "readiness"],
     queryFn: ({ signal }) => statusApi.readiness(signal),
+    retry: retryTransientFailure, retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 5000), refetchOnMount: "always", refetchOnWindowFocus: "always", refetchInterval: 15000,
   });
   const checking = live.isFetching || ready.isFetching;
 
@@ -67,9 +74,9 @@ export function ServiceStatus() {
           </p>
           <ul className="mt-8 divide-y divide-slate-700/70 rounded-xl border border-slate-700/80 bg-slate-900/70">
             <StatusRow icon={Activity} title="Shipping API" availableText="Online" unavailableText="Unavailable"
-              pending={live.isPending} error={live.error} />
+              pending={live.isPending || live.isFetching} error={live.error} />
             <StatusRow icon={Database} title="Database readiness" availableText="Ready" unavailableText="Unavailable"
-              pending={ready.isPending} error={ready.error} />
+              pending={ready.isPending || ready.isFetching} error={ready.error} />
           </ul>
           <Button type="button" variant="outline" className="mt-5" disabled={checking} onClick={() => {
             void live.refetch();

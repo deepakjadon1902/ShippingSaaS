@@ -1,23 +1,31 @@
-import type { BillingCheckout, Prisma } from "../../generated/prisma/client.js";
+import type { BillingCheckout, Prisma, PrismaClient } from "../../generated/prisma/client.js";
 import type { BillingPaymentState } from "../../generated/prisma/enums.js";
 import { ApiError } from "../../middleware/errors.js";
 import { billingAudit, changeSubscription, day, nextPeriod, recordState } from "./subscriptions.js";
-import { providerUnavailable, type Gateway, type GatewayOrder, type GatewayPayment } from "./razorpay.js";
+import { providerUnavailable, type Gateway, type GatewayCustomer, type GatewayOrder, type GatewayPayment } from "./cashfree.js";
 
 const mismatch = () => new ApiError(422, "BILLING_PAYMENT_MISMATCH", "The provider returned details that do not match this checkout.");
+
+export async function customerForCheckout(db: Prisma.TransactionClient | PrismaClient, checkout: Pick<BillingCheckout, "tenantId">) {
+  const owner = await db.tenantMembership.findFirst({ where: { tenantId: checkout.tenantId, role: "OWNER", status: "ACTIVE" },
+    select: { user: { select: { name: true, email: true, phone: true } }, tenant: { select: { name: true, contactEmail: true, contactPhone: true } } } });
+  const id = `bm_${checkout.tenantId.replaceAll("-", "")}`.slice(0, 45);
+  return { id, name: owner?.user.name || owner?.tenant.name, email: owner?.user.email || owner?.tenant.contactEmail || undefined,
+    phone: owner?.user.phone || owner?.tenant.contactPhone || undefined };
+}
 
 export function validateOrder(checkout: BillingCheckout, order: GatewayOrder) {
   if (checkout.receipt !== order.receipt || order.amount !== checkout.amount || order.currency !== checkout.currency ||
     (checkout.orderId && checkout.orderId !== order.id)) throw mismatch();
 }
 
-export async function getOrCreateOrder(gateway: Gateway, checkout: BillingCheckout) {
+export async function getOrCreateOrder(gateway: Gateway, checkout: BillingCheckout, customer?: GatewayCustomer) {
   if (checkout.orderId) return gateway.getOrder(checkout.orderId);
   const { receipt, amount, currency } = checkout;
   const existing = await gateway.findOrder(receipt);
   if (existing) return existing;
   try {
-    return await gateway.createOrder({ receipt, amount, currency });
+    return await gateway.createOrder({ receipt, amount, currency, customer });
   } catch {
     const recovered = await gateway.findOrder(receipt);
     if (!recovered) throw providerUnavailable();
@@ -30,7 +38,7 @@ export async function attachOrder(db: Prisma.TransactionClient, id: string, orde
   validateOrder(current, order);
   if (current.orderId) return current;
   return db.billingCheckout.update({ where: { id }, data: {
-    orderId: order.id, state: order.status === "paid" ? "CONFIRMING" : "OPEN",
+    orderId: order.id, paymentSessionId: order.paymentSessionId, state: order.status === "paid" ? "CONFIRMING" : "OPEN",
   } });
 }
 
@@ -81,8 +89,9 @@ export async function applyPayment(db: Prisma.TransactionClient, row: BillingChe
     }
     const tenant = await db.tenant.findUniqueOrThrow({ where: { id: checkout.tenantId },
       select: { status: true, application: { select: { state: true, assignedPlanId: true } } } });
-    const onboarding = tenant.status === "PENDING" && tenant.application?.state === "PAYMENT_PENDING" &&
-      tenant.application.assignedPlanId === checkout.planId;
+    const onboarding = tenant.status === "PENDING" && tenant.application &&
+      ["ADMIN_APPROVED", "PLAN_ASSIGNED", "SERVICES_ASSIGNED", "PAYMENT_PENDING"].includes(tenant.application.state) &&
+      (tenant.application.state !== "PAYMENT_PENDING" || tenant.application.assignedPlanId === checkout.planId);
     const serviceCount = await db.tenantCourierAssignment.count({ where: { tenantId: checkout.tenantId, active: true } });
     if ((tenant.status !== "ACTIVE" && tenant.status !== "SUSPENDED" && !onboarding) || serviceCount > checkout.serviceLimit) {
       await db.billingCheckout.update({ where: { id: checkout.id }, data: { openTenantId: null, state: "NEEDS_REVIEW" } });
@@ -121,4 +130,22 @@ export async function applyPayment(db: Prisma.TransactionClient, row: BillingChe
   } else if (pay.status === "authorized") {
     await db.billingCheckout.update({ where: { id: checkout.id }, data: { state: "CONFIRMING" } });
   }
+}
+
+/**
+ * Development-only free-plan activation. The route that calls this helper is
+ * gated by FREE_CHECKOUTS_ENABLED and is rejected in hosted environments.
+ */
+export async function applyFreePayment(db: Prisma.TransactionClient, row: BillingCheckout, requestId: string, now = new Date()) {
+  if (row.amount !== 0) throw mismatch();
+  const suffix = row.id.replaceAll("-", "");
+  const order: GatewayOrder = {
+    id: `order_free_${suffix}`, amount: 0, currency: row.currency, receipt: row.receipt, status: "paid",
+  };
+  const payment: GatewayPayment = {
+    id: `pay_free_${suffix}`, order_id: order.id, amount: 0, currency: row.currency,
+    status: "captured", captured: true, amount_refunded: 0,
+  };
+  await applyPayment(db, row, order, payment, requestId, now);
+  return db.billingCheckout.findUniqueOrThrow({ where: { id: row.id } });
 }

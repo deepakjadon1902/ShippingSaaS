@@ -10,6 +10,7 @@ const account = z.object({
 const capabilities = z.object({ csrfToken: z.string().min(1), googleEnabled: z.boolean() });
 const accepted = z.object({ status: z.literal("accepted") });
 const registration = z.object({ emailDelivery: z.enum(["accepted", "unavailable"]) });
+const resetToken = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
 const googleRedirect = z.object({
   authorizationUrl: z.url({ hostname: /^accounts\.google\.com$/, protocol: /^https$/ }),
 });
@@ -18,8 +19,16 @@ export type AccountIdentity = z.infer<typeof account>;
 export type LoginFields = { email: string; password: string };
 export type RegisterFields = LoginFields & { name: string; phone: string; businessName: string; passwordConfirmation: string };
 export type ResetFields = { password: string; passwordConfirmation: string };
+export type ChangePasswordFields = { currentPassword: string; password: string; passwordConfirmation: string };
+export type OAuthReturnPath = "/onboarding/start" | "/onboarding/register" | "/account" | "/businesses" | "/admin";
 
 const csrf = (signal?: AbortSignal) => api.request("/auth/csrf", capabilities, { signal });
+
+function browserOAuthBaseUrl() {
+  if (apiBaseUrl || typeof window === "undefined") return apiBaseUrl;
+  return window.location.hostname === "127.0.0.1"
+    ? window.location.origin.replace("//127.0.0.1", "//localhost") : window.location.origin;
+}
 
 export async function sessionMutation<T>(
   path: string, schema: z.ZodType<T>, method: "POST" | "PUT" | "PATCH" | "DELETE", body: unknown = {}, idempotencyKey?: string,
@@ -53,13 +62,16 @@ const post = <T>(path: string, schema: z.ZodType<T>, body?: unknown) =>
 export const authApi = {
   capabilities: async (signal: AbortSignal) => ({ googleEnabled: (await csrf(signal)).googleEnabled }),
   account: (signal: AbortSignal) => api.request("/auth/me", account, { signal }),
-  login: (fields: LoginFields) => post("/login", z.void(), fields),
+  login: (fields: LoginFields, admin = false) => post("/login", z.void(), { ...fields, ...(admin ? { admin: true } : {}) }),
   register: (fields: RegisterFields) => post("/register", registration, fields),
   logout: () => post("/logout", z.void()),
   verifyEmail: (token: string) => post("/verify-email", z.void(), { token }),
   resendVerification: (email: string) => post("/resend-verification", accepted, { email }),
   forgotPassword: (email: string) => post("/forgot-password", accepted, { email }),
+  verifyResetOtp: (email: string, otp: string) => post("/forgot-password/verify", resetToken, { email, otp }),
   resetPassword: (token: string, fields: ResetFields) => post("/reset-password", z.void(), { token, ...fields }),
-  googleUrl: `${apiBaseUrl}/api/v1/auth/google`,
+  changePassword: (fields: ChangePasswordFields) => post("/change-password", z.void(), fields),
+  googleUrl: (returnTo: OAuthReturnPath = "/onboarding/start") =>
+    `${browserOAuthBaseUrl()}/api/v1/auth/google?returnTo=${encodeURIComponent(returnTo)}`,
   connectGoogle: (password: string) => post("/google/link", googleRedirect, { password }),
 };

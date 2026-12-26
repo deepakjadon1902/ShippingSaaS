@@ -21,7 +21,7 @@ import { discoverTracking, pollKey, reservePoll, runTrackingJob } from "../src/m
 import { createTrackingWebhooks } from "../src/modules/tracking/webhooks.js";
 import { cleanupCourier, createCourierFixture, fixtureSecret, readyOrders, seedCourier, signTrackingFixture } from "./courier-fixture.js";
 import { cleanupOrders } from "./order-fixture.js";
-import { billingTestDatabase } from "./razorpay-fixture.js";
+import { billingTestDatabase } from "./cashfree-fixture.js";
 
 const origin = "http://127.0.0.1:5173";
 

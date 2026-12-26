@@ -7,7 +7,7 @@ const dayMs = 86_400_000;
 const offsetMs = businessOffsetMinutes * 60_000;
 export const maximumDashboardDays = 93;
 export const dashboardPeriodQuery = z.strictObject({
-  period: z.enum(["today", "yesterday", "last7", "last30", "thisMonth", "previousMonth", "custom"]).default("last7"),
+  period: z.enum(["today", "yesterday", "last7", "last30", "thisMonth", "previousMonth", "all", "custom"]).default("last7"),
   from: z.iso.date().optional(), to: z.iso.date().optional(),
 });
 type PeriodQuery = z.output<typeof dashboardPeriodQuery>;
@@ -33,6 +33,7 @@ export function dashboardPeriod(query: PeriodQuery, now = new Date()) {
   const first = midnight(`${today.slice(0, 7)}-01`);
   let start = current;
   let last = current;
+  let trendStart = current;
   if (query.period !== "custom" && (query.from || query.to)) {
     throw new ApiError(422, "DASHBOARD_DATE_RANGE", "Choose Custom range to enter start and end dates.");
   }
@@ -44,6 +45,11 @@ export function dashboardPeriod(query: PeriodQuery, now = new Date()) {
     case "previousMonth":
       last = first - dayMs;
       start = midnight(`${dayString(last).slice(0, 7)}-01`);
+      break;
+    case "all":
+      start = midnight("2000-01-01");
+      // Keep the chart bounded to the rolling week while aggregate cards cover the full history.
+      trendStart = current - 6 * dayMs;
       break;
     case "custom":
       start = query.from ? midnight(query.from) : NaN;
@@ -57,7 +63,8 @@ export function dashboardPeriod(query: PeriodQuery, now = new Date()) {
   return {
     start: new Date(start - offsetMs), end: new Date(last + dayMs - offsetMs), now, today,
     from: dayString(start), to: dayString(last), timeZone: businessTimeZone,
-    days: Array.from({ length: (last - start) / dayMs + 1 }, (_, index) => dayString(start + index * dayMs)),
+    days: Array.from({ length: (last - (query.period === "all" ? trendStart : start)) / dayMs + 1 }, (_, index) =>
+      dayString((query.period === "all" ? trendStart : start) + index * dayMs)),
   };
 }
 

@@ -20,14 +20,22 @@ export const registerInput = z.strictObject({
   path: ["passwordConfirmation"], message: "Passwords must match.",
 });
 
-export const loginInput = z.strictObject({ email, password: credentialsPassword });
+export const loginInput = z.strictObject({ email, password: credentialsPassword, admin: z.boolean().optional() });
 export const emailInput = z.strictObject({ email });
+export const resetOtpInput = z.strictObject({ email, otp: z.string().regex(/^\d{6}$/, "Enter the 6-digit code from your email.") });
 export const tokenInput = z.strictObject({ token: opaque });
 export const linkInput = z.strictObject({ password: credentialsPassword });
 export const resetInput = tokenInput.extend({ password, passwordConfirmation: confirmation })
   .refine((value) => value.password === value.passwordConfirmation, {
     path: ["passwordConfirmation"], message: "Passwords must match.",
   });
+export const changePasswordInput = z.strictObject({
+  currentPassword: credentialsPassword,
+  password,
+  passwordConfirmation: confirmation,
+}).refine((value) => value.password === value.passwordConfirmation, {
+  path: ["passwordConfirmation"], message: "Passwords must match.",
+});
 
 export function validate<T>(schema: z.ZodType<T>, input: unknown, nestedFields = false) {
   const result = schema.safeParse(input);

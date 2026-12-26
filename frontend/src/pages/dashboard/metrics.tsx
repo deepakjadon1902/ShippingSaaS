@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { ArrowUpRight, ClipboardList, Package, ShieldAlert, Truck } from "lucide-react";
+import { ArrowUpRight, ClipboardList, Clock3, Package, RotateCcw, ShieldAlert, Truck, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DashboardAnalytics, DashboardShipmentStatus } from "@/services/dashboard-api";
 import { statusLabels } from "@/domain/shipment-status";
@@ -7,6 +7,13 @@ export { statusLabels } from "@/domain/shipment-status";
 const number = new Intl.NumberFormat("en-IN");
 const shortDate = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 export const countText = (count: number) => number.format(count);
+export function tatText(hours: number | null) {
+  if (hours === null) return "—";
+  const rounded = Math.max(1, Math.round(hours));
+  const days = Math.floor(rounded / 24);
+  const remaining = rounded % 24;
+  return days ? `${days}d ${remaining}h` : `${remaining}h`;
+}
 export const dayText = (day: string) => shortDate.format(new Date(`${day}T00:00:00Z`));
 export const timestampText = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }).format;
 
@@ -23,19 +30,28 @@ function MetricLink({ to, children }: { to: string; children: ReactNode }) {
 
 export function DashboardMetrics({ data }: { data: DashboardAnalytics }) {
   const { orders, shipments, operations, window: { from, to, today } } = data;
-  const metrics = [
-    { label: "Total orders", value: orders.total, icon: ClipboardList, color: "green", href: orderPath(from, to), note: "Created in this period" },
+  const todayRow = data.trends.find((row) => row.day === today);
+  type Metric = { label: string; value: number | string; icon: LucideIcon; color: string; href?: string; note: string };
+  const metrics: Metric[] = [
     { label: "Total shipments", value: shipments.total, icon: Package, color: "blue", href: shipmentsPath(from, to), note: "Booked in this period" },
-    { label: "Delivered", value: shipments.byStatus.DELIVERED, icon: Truck, color: "green", href: shipmentsPath(from, to, { status: "DELIVERED" }),
-      note: "Current status of shipments booked in this period" },
-    { label: "Shipments needing attention", value: shipments.attention, icon: ShieldAlert, color: "amber", note: "Unique shipments with open issues" },
+    { label: "Today's shipments", value: todayRow?.bookings ?? 0, icon: ClipboardList, color: "blue", href: shipmentsPath(today, today), note: "Booked today" },
+    { label: "Delivered today", value: todayRow?.delivered ?? 0, icon: Truck, color: "green", href: shipmentsPath(today, today, { status: "DELIVERED" }), note: "Recorded as delivered today" },
+    { label: "Delivered (total)", value: shipments.byStatus.DELIVERED, icon: Truck, color: "green", href: shipmentsPath(from, to, { status: "DELIVERED" }), note: "Current delivered status" },
+    { label: "In transit", value: shipments.byStatus.IN_TRANSIT, icon: Truck, color: "blue", href: shipmentsPath(from, to, { status: "IN_TRANSIT" }), note: "Moving through the network" },
+    { label: "Out for delivery", value: shipments.byStatus.OUT_FOR_DELIVERY, icon: Truck, color: "purple", href: shipmentsPath(from, to, { status: "OUT_FOR_DELIVERY" }), note: "With the delivery agent" },
+    { label: "Ready to pick", value: orders.awaiting, icon: ClipboardList, color: "amber", href: orderPath(from, to, { awaitingShipment: "true" }), note: "Orders awaiting shipment" },
+    { label: "Delayed", value: shipments.byStatus.EXCEPTION, icon: ShieldAlert, color: "amber", href: shipmentsPath(from, to, { status: "EXCEPTION" }), note: "Current exception status" },
+    { label: "Failed / NDR", value: shipments.byStatus.DELIVERY_ATTEMPTED, icon: ShieldAlert, color: "red", href: shipmentsPath(from, to, { status: "DELIVERY_ATTEMPTED" }), note: "Delivery attempts recorded" },
+    { label: "RTO initiated", value: shipments.byStatus.RTO_INITIATED, icon: RotateCcw, color: "purple", href: shipmentsPath(from, to, { status: "RTO_INITIATED" }), note: "Returns in progress" },
+    { label: "RTO returned", value: shipments.byStatus.RTO_DELIVERED, icon: RotateCcw, color: "red", href: shipmentsPath(from, to, { status: "RTO_DELIVERED" }), note: "Returned to origin" },
+    { label: "Average TAT", value: tatText(data.averageTatHours), icon: Clock3, color: "amber", note: "Average booked-to-delivered time" },
   ];
   return <>
-    <dl className="dashboard-kpis">
+    <dl className="dashboard-kpis dashboard-operations-kpis">
       {metrics.map(({ label, value, color, icon: Icon, href, note }) => <div key={label} className="dashboard-kpi portal-card">
         <dt><span className={`dashboard-kpi-icon ${color}`}><Icon size={18} aria-hidden /></span>
           {href ? <MetricLink to={href}>{label}</MetricLink> : label}</dt>
-        <dd>{countText(value)}</dd><dd className="dashboard-note">{note}</dd>
+        <dd>{typeof value === "number" ? countText(value) : value}</dd><dd className="dashboard-note">{note}</dd>
       </div>)}
     </dl>
     <div className="dashboard-metric-groups">

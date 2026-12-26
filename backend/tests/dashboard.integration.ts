@@ -12,14 +12,14 @@ import type { TenantRole, TenantStatus } from "../src/generated/prisma/enums.js"
 import { sessionCookieSettings } from "../src/middleware/auth-boundary.js";
 import { resolveSession } from "../src/modules/auth/session-middleware.js";
 import { Sessions } from "../src/modules/auth/sessions.js";
-import { dashboardAnalytics, deliveryAnalyticsQuery, orderAnalyticsQuery, shipmentAnalyticsQuery, trackingAnalyticsQuery } from "../src/modules/dashboard/analytics.js";
+import { dashboardAnalytics, deliveryAnalyticsQuery, orderAnalyticsQuery, shipmentAnalyticsQuery, tatAnalyticsQuery, trackingAnalyticsQuery } from "../src/modules/dashboard/analytics.js";
 import { calendarDay, dashboardPeriod } from "../src/modules/dashboard/period.js";
 import { activityQuery, attentionQuery } from "../src/modules/dashboard/workspace.js";
 import { createPlatformRouter } from "../src/modules/tenancy/platform.js";
 import { createTenantRouter } from "../src/modules/tenancy/router.js";
 import { TenantScope } from "../src/modules/tenancy/scope.js";
 import { cleanupDashboard, fixtureStates, seedDashboard, seedDashboardVolume } from "./dashboard-fixture.js";
-import { billingTestDatabase } from "./razorpay-fixture.js";
+import { billingTestDatabase } from "./cashfree-fixture.js";
 
 const origin = "http://127.0.0.1:5173";
 type Analytics = Awaited<ReturnType<typeof dashboardAnalytics>>;
@@ -124,6 +124,7 @@ test("Phase 13 dashboard through Express and MariaDB", async (t) => {
     assert.equal(body.shipments.failedTracking, 1);
     assert.equal(body.shipments.failedLabels, 1);
     assert.equal(body.shipments.attention, 10);
+    assert.ok(body.averageTatHours !== null && body.averageTatHours > 0);
     assert.deepEqual(body.trends, [{ day: seeded.range.from, orders: 16, bookings: 13, delivered: 2, attempts: 1, exceptions: 1, rto: 1 }]);
     assert.deepEqual(body.couriers.map(({ id, delivered, exceptions, volume, resolved }) => [id === seeded.provider, volume, delivered, exceptions, resolved]),
       [[true, 13, 1, 2, 2], [false, 0, 0, 0, 0]]);
@@ -204,7 +205,7 @@ test("Phase 13 dashboard through Express and MariaDB", async (t) => {
     assert.deepEqual(values.trends.map(({ orders, bookings, delivered, attempts, exceptions, rto }) => [orders, bookings, delivered, attempts, exceptions, rto]),
       Array.from({ length: 5 }, () => [200, 80, 80, 80, 80, 80]));
     assert.ok(performance.now() - start < 5000);
-    for (const query of [orderAnalyticsQuery, shipmentAnalyticsQuery, trackingAnalyticsQuery, deliveryAnalyticsQuery, attentionQuery, activityQuery]) {
+    for (const query of [orderAnalyticsQuery, shipmentAnalyticsQuery, trackingAnalyticsQuery, deliveryAnalyticsQuery, tatAnalyticsQuery, attentionQuery, activityQuery]) {
       const plan = await db.$queryRaw<{ table: string; key: string | null; type: string; rows: bigint | number | null }[]>(Prisma.sql`EXPLAIN ${query(business, range)}`);
       stage.diagnostic(`${query.name} ${JSON.stringify(plan.map(({ table, key, type, rows }) => ({ table, key, type, rows: Number(rows) })))}`);
       assert.ok(plan.some((entry) => entry.key), query.name);

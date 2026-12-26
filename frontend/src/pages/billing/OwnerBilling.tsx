@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router";
 import { useEffect, useRef, useState } from "react";
 import { billingApi, type BillingSummary, type Checkout, type CheckoutSelection } from "@/services/billing-api";
-import { openRazorpay } from "@/services/razorpay-checkout";
+import { openCashfree } from "@/services/cashfree-checkout";
 import { errorMessage } from "../auth/forms";
 import { activeQuery } from "../business/shared";
 import { Card, date, Failure, Loading } from "../onboarding/common";
@@ -10,7 +11,10 @@ import { BillingRecords, InvoiceHistory, label, money, SubscriptionDetails, Subs
 function ChoosePlan({ detail, launch, saving }: { detail: BillingSummary; launch: (input: CheckoutSelection) => void; saving: boolean }) {
   const [choice, setChoice] = useState("");
   const options = detail.options.flatMap((plan) => ([
-    { plan, interval: "MONTHLY" as const, amount: plan.monthlyAmount }, { plan, interval: "ANNUAL" as const, amount: plan.annualAmount },
+    { plan, interval: "MONTHLY" as const, amount: plan.monthlyAmount },
+    { plan, interval: "THREE_MONTH" as const, amount: plan.threeMonthAmount },
+    { plan, interval: "SIX_MONTH" as const, amount: plan.sixMonthAmount },
+    { plan, interval: "ANNUAL" as const, amount: plan.annualAmount },
   ])).filter((entry) => entry.amount !== null).map((entry) => ({ ...entry, value: `${entry.plan.id}:${entry.interval}` }));
   const selected = options.find((entry) => entry.value === choice) ?? options[0];
   if (!selected) return <p>There are no billable plans available for this business.</p>;
@@ -26,17 +30,19 @@ function ChoosePlan({ detail, launch, saving }: { detail: BillingSummary; launch
     </select>
     <p>{selected.plan.description} {selected.plan.serviceLimit} courier slots.</p>
     {!!selected.plan.billingFeatures?.length && <ul>{selected.plan.billingFeatures.map((feature, index) => <li key={`${index}-${feature}`}>{feature}</li>)}</ul>}
-    <button className="shipping-button" disabled={saving}>{saving ? "Opening checkout…" : "Continue to Razorpay"}</button>
+    <button className="shipping-button" disabled={saving}>{saving ? "Preparing checkout…" : selected.amount === 0 ? "Activate free plan" : "Continue to Cashfree"}</button>
   </form>;
 }
 
 export function OwnerBilling({ id }: { id: string }) {
+  const navigate = useNavigate();
   const cache = useQueryClient();
   const [feedback, setFeedback] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const mountedCheckoutKeys = useRef(new Map<string, string>());
   const checkoutSession = useRef<AbortController>(null);
+  const returnToPlatform = useRef(false);
   useEffect(() => {
     const controller = new AbortController();
     checkoutSession.current = controller;
@@ -48,6 +54,7 @@ export function OwnerBilling({ id }: { id: string }) {
   const activated = query.data?.subscription?.state === "ACTIVE";
   const paidCheckout = query.data?.current?.id;
   const pendingState = query.data?.pending?.state;
+  const pending = query.data?.pending;
   const needsReview = query.data?.needsReview;
   const loaded = Boolean(query.data);
   useEffect(() => {
@@ -56,6 +63,15 @@ export function OwnerBilling({ id }: { id: string }) {
     for (const suffix of keys) void cache.invalidateQueries({ queryKey: ["businesses", "billing", id, suffix] });
     if (paidCheckout) void cache.invalidateQueries({ queryKey: activeQuery });
   }, [paidCheckout, pendingState, loaded, cache, id]);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("cashfree") === "1") returnToPlatform.current = true;
+  }, []);
+  useEffect(() => {
+    if (returnToPlatform.current && activated && !pending) {
+      returnToPlatform.current = false;
+      void navigate("/app", { replace: true });
+    }
+  }, [activated, navigate, pending]);
 
   const cancel = useMutation({ mutationFn: () => billingApi.cancel(id), onSuccess: async () => {
     setConfirmCancel(false);
@@ -66,6 +82,11 @@ export function OwnerBilling({ id }: { id: string }) {
   async function launch(checkout: Checkout) {
     const signal = checkoutSession.current?.signal;
     if (!signal || signal.aborted) return;
+    if (checkout.state === "PAID") {
+      returnToPlatform.current = true;
+      await refresh();
+      return;
+    }
     if (!checkout.launch) {
       setFeedback("The checkout is waiting for provider confirmation. Refresh to see its latest status.");
       await refresh();
@@ -74,16 +95,19 @@ export function OwnerBilling({ id }: { id: string }) {
     setBusy(true);
     setFeedback(undefined);
     try {
-      await openRazorpay(checkout, signal, (result) => {
+      await openCashfree(checkout, signal, (result) => {
         setFeedback("Payment submitted. Waiting for verified confirmation.");
-        void billingApi.confirm(id, checkout.id, result).then(refresh).catch((error: unknown) => setFeedback(errorMessage(error)))
+        void billingApi.confirm(id, checkout.id, result).then(async () => {
+          returnToPlatform.current = true;
+          await refresh();
+        }).catch((error: unknown) => setFeedback(errorMessage(error)))
           .finally(() => setBusy(false));
       }, () => {
         setBusy(false);
         setFeedback("Checkout closed. You can resume the same order if payment is still due.");
         void refresh();
       }, () => {
-        setFeedback("Razorpay reported a failed attempt. Check the verified status before retrying.");
+        setFeedback("Cashfree reported a failed attempt. Check the verified status before retrying.");
         void refresh();
       });
     } catch (error) {
@@ -103,7 +127,7 @@ export function OwnerBilling({ id }: { id: string }) {
 
   if (query.error) return <Failure failure={query.error} retry={() => { void query.refetch(); }} />;
   if (query.isPending) return <Loading text="Loading your subscription…" />;
-  const { providerMode, subscription, pending } = query.data;
+  const { providerMode, subscription } = query.data;
   const waitingForWindow = subscription?.renewalOpensAt && new Date(subscription.renewalOpensAt) > new Date();
   const checkoutDescription = pending?.state === "FAILED" ? "Payment failed. You can retry using the same checkout." :
     pending?.state === "CONFIRMING" ? "Payment confirmation pending." : pending?.state === "CREATING" ?
@@ -112,12 +136,13 @@ export function OwnerBilling({ id }: { id: string }) {
   return <div className="onboarding-space">
     <SubscriptionDetails detail={query.data} />
     <Card title="Checkout and renewal">
-      {providerMode === "test" && <p className="onboarding-note">Razorpay Test Mode</p>}
+      {providerMode === "test" && <p className="onboarding-note">Cashfree Sandbox Mode</p>}
       <p>Renewals require you to approve a new payment. The same plan can be renewed in the final 14 days. Plan changes are available after the paid period ends.</p>
       {feedback && !(activated && !pending) && <p role="status">{feedback}</p>}
       {start.error && <p role="alert" className="portal-error">{errorMessage(start.error)}</p>}
       {needsReview && <p className="onboarding-note">The latest payment requires review. Contact support before trying again.</p>}
-      {!providerMode ? <p>Payment collection is unavailable in this environment.</p> : subscription?.hold === "ADMIN" ?
+      {!providerMode && !query.data.options.some((plan) => [plan.monthlyAmount, plan.threeMonthAmount, plan.sixMonthAmount, plan.annualAmount].some((amount) => amount === 0)) ?
+        <p>Payment collection is unavailable in this environment.</p> : subscription?.hold === "ADMIN" ?
         <p>Contact support about this administrative hold.</p> : pending ? <div className="onboarding-space">
         <p>{pending.planName} · {money(pending.amount)} · {label(pending.interval)}</p>
         <p role="status">{checkoutDescription}</p>

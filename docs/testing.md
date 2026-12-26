@@ -37,7 +37,7 @@ Apply the onboarding migration to an isolated loopback MariaDB test database and
 
 ## Phase 6 verification
 
-Migrate the dedicated loopback MariaDB database and provide `TEST_DATABASE_URL`. Run `npm --prefix backend run test:billing`. For browser contract coverage, set `BILLING_BROWSER_FIXTURE=1` and run the built frontend Playwright suite. The fixture intercepts only the Razorpay protocol and browser script with test-only data. Run a separate authorized staging test using Razorpay Test Mode and the procedure in [deployment](deployment.md#phase-6-billing).
+Migrate the dedicated loopback MariaDB database and provide `TEST_DATABASE_URL`. Run `npm --prefix backend run test:billing`. For browser contract coverage, set `BILLING_BROWSER_FIXTURE=1` and run the built frontend Playwright suite. The fixture intercepts only the Cashfree protocol and browser script with test-only data. Run a separate authorized staging test using Cashfree Sandbox and the procedure in [deployment](deployment.md#phase-6-billing).
 
 ## Phase 7 verification
 
@@ -50,7 +50,7 @@ Apply the migrations to a dedicated loopback MariaDB schema and run `npm --prefi
 ## Business and release checks
 
 - Use real database fixtures for session revocation, tenant roles, cross-tenant IDs in path/body/query/headers, membership removal, pagination scoping, import access, label downloads, report aggregates and separate platform guards. Cover transactional role and state changes and cross-tenant foreign key rejection.
-- Verify plan and service limits under concurrent requests. Confirm Razorpay checkout and signed capture plus invalid, duplicate and out-of-order webhook events in Test Mode. Assert idempotent payment, subscription and invoice writes and compare amounts across server and gateway. Exercise expiry, grace, renewal and reactivation.
+- Verify plan and service limits under concurrent requests. Confirm Cashfree hosted checkout and raw-body-signed webhooks plus invalid, duplicate and out-of-order events in Sandbox. Assert idempotent payment, subscription and invoice writes and compare amounts across server and gateway. Exercise expiry, grace, renewal and reactivation.
 - Test order edits, referenced data constraints, bulk selection, Excel preview/confirm separation, row duplicate handling, retries and file abuse limits. For courier adapters, include missing credentials, incompatible product, authentication failure, timeouts and ambiguous provider acceptance with no duplicate booking. Confirm status, timestamp and event precedence with real sandbox fixtures.
 - Test queue lease expiry, race conditions, bounded batches, claim fencing, dead letters, retry timing, provider rate limits and process exit. Verify staging UTC cron executions and delivery metric denominators, including missing event timestamps. Validate A4 and thermal PDFs at physical dimensions and check barcode/QR readability from rendered output.
 - Test accessibility and viewport behavior, direct navigation, credentialed HTTPS CORS, hardened headers, redacted logs, provider egress safeguards, performance at expected shipment volume and backup restoration. Use dedicated test tenants and verify that monitoring alerts fire in staging. Production release includes an isolated restoration drill and post-release checks.

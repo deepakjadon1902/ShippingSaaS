@@ -21,7 +21,7 @@ import { xlsxType } from "../src/modules/orders/workbook-safety.js";
 import { createPlatformRouter } from "../src/modules/tenancy/platform.js";
 import { createTenantRouter } from "../src/modules/tenancy/router.js";
 import { TenantScope } from "../src/modules/tenancy/scope.js";
-import { billingTestDatabase } from "./razorpay-fixture.js";
+import { billingTestDatabase } from "./cashfree-fixture.js";
 import { cleanupOrders, orderFixture } from "./order-fixture.js";
 
 const origin = "http://127.0.0.1:5173";

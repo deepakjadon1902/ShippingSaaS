@@ -14,12 +14,14 @@ export function AccessDenied({ back }: { back: string }) {
   </PortalMessage>;
 }
 
-export function RequireAccount({ children }: { children: (account: AccountIdentity) => ReactNode }) {
+export function RequireAccount({ children, loginPath = "/login" }: {
+  children: (account: AccountIdentity) => ReactNode; loginPath?: string;
+}) {
   const identity = useQuery({
     queryKey: ["auth", "account"], queryFn: ({ signal }) => authApi.account(signal),
     gcTime: 0, refetchOnMount: "always", refetchOnWindowFocus: "always",
   });
-  if (isUnauthorized(identity.error)) return <Navigate to="/login" replace />;
+  if (isUnauthorized(identity.error)) return <Navigate to={loginPath} replace />;
   if (identity.error) return <main className="portal-gate light-ui">
     <PortalFailure error={identity.error} retry={() => { void identity.refetch(); }} />
   </main>;

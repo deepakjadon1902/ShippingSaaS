@@ -28,6 +28,10 @@ export function buildDatabaseOptions(config: DatabaseConfig) {
     password: config.password,
     database: config.database,
     connectionLimit: config.connectionLimit,
+    // Keep a fixed pool so idle connections are reused instead of being
+    // released and recreated against Hostinger's hourly connection quota.
+    minimumIdle: config.connectionLimit,
+    idleTimeout: 0,
     connectTimeout: 1500,
     acquireTimeout: 2500,
     socketTimeout: 2500,

@@ -1,15 +1,28 @@
-import { Link, useNavigate } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { GoogleButton } from "@/components/ui/google-button";
 import { authApi, type RegisterFields } from "@/services/auth-api";
-import { AuthField, AuthLayout, Notice, Submit, textLink, useAuthForm } from "./forms";
+import { AuthDivider, AuthField, AuthLayout, Notice, Submit, textLink, useAuthForm } from "./forms";
 
 export function Register() {
   const navigate = useNavigate();
+  const [search] = useSearchParams();
+  const options = useQuery({ queryKey: ["auth", "capabilities"], queryFn: ({ signal }) => authApi.capabilities(signal) });
   const form = useAuthForm<RegisterFields>({
     name: "", email: "", phone: "", businessName: "", password: "", passwordConfirmation: "",
   });
   return <AuthLayout title="Create your account" help="Enter your details to register as a business owner."
     footer={<>Already registered? <Link className={textLink} to="/login">Sign in</Link></>}>
-    <form className="space-y-4" onSubmit={form.submit(async (fields) => {
+    <div className="space-y-6">
+      {search.get("error") === "google_failed" && <Notice error>Google sign-up could not be completed. Start again or use the form below.</Notice>}
+      {form.error && <Notice error>{form.error}</Notice>}
+      {options.data?.googleEnabled && <>
+        <GoogleButton onClick={() => window.location.assign(authApi.googleUrl("/onboarding/register"))}>
+          Continue with Google
+        </GoogleButton>
+        <AuthDivider label="or register with email" />
+      </>}
+      <form className="space-y-5" onSubmit={form.submit(async (fields) => {
       if (fields.password !== fields.passwordConfirmation) {
         form.setError("passwordConfirmation", { message: "Passwords must match." }, { shouldFocus: true });
         return;
@@ -17,7 +30,6 @@ export function Register() {
       const result = await authApi.register(fields);
       void navigate("/verify-email", { state: { emailDelivery: result.emailDelivery }, replace: true });
     })}>
-      {form.error && <Notice error>{form.error}</Notice>}
       <AuthField label="Full name" autoComplete="name" minLength={2} maxLength={100} required
         error={form.formState.errors.name?.message} field={form.register("name")} />
       <AuthField label="Business name" autoComplete="organization" minLength={2} maxLength={160} required
@@ -33,7 +45,8 @@ export function Register() {
         field={form.register("password")} />
       <AuthField label="Confirm password" type="password" autoComplete="new-password" maxLength={128} required
         error={form.formState.errors.passwordConfirmation?.message} field={form.register("passwordConfirmation")} />
-      <Submit busy={form.formState.isSubmitting}>Create account</Submit>
-    </form>
+        <Submit busy={form.formState.isSubmitting}>Create account</Submit>
+      </form>
+    </div>
   </AuthLayout>;
 }

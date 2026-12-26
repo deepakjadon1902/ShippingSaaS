@@ -130,12 +130,15 @@ function PlanTerms({ plan, submit, pending, saved, error }: { plan: BillingPlan;
     const number = (name: string) => String(form.get(name)).trim() ? Number(form.get(name)) : null;
     const paise = (name: string) => { const value = number(name); return value === null ? null : Math.round(value * 100); };
     submit({ billingEnabled: form.has("billingEnabled"), monthlyAmount: paise("monthly"), annualAmount: paise("annual"),
+      threeMonthAmount: paise("threeMonth"), sixMonthAmount: paise("sixMonth"),
       taxBasisPoints: number("tax"), graceDays: Number(form.get("grace")), billingRevision: plan.billingRevision,
       billingFeatures: String(form.get("features")).split("\n").map((entry) => entry.trim()).filter(Boolean) });
   }}>
     <p>Enter approved INR amounts. Changes apply to future checkouts.</p>
     <div className="onboarding-fields">
       <label>Monthly price (INR)<input name="monthly" type="number" min={1} max={10_000_000} step="0.01" defaultValue={plan.monthlyAmount === null ? "" : plan.monthlyAmount / 100} /></label>
+      <label>3-month price (INR)<input name="threeMonth" type="number" min={1} max={10_000_000} step="0.01" defaultValue={plan.threeMonthAmount === null ? "" : plan.threeMonthAmount / 100} /></label>
+      <label>6-month price (INR)<input name="sixMonth" type="number" min={1} max={10_000_000} step="0.01" defaultValue={plan.sixMonthAmount === null ? "" : plan.sixMonthAmount / 100} /></label>
       <label>Annual price (INR)<input name="annual" type="number" min={1} max={10_000_000} step="0.01" defaultValue={plan.annualAmount === null ? "" : plan.annualAmount / 100} /></label>
       <label>Grace period (days)<input name="grace" type="number" required min={0} max={30} defaultValue={plan.graceDays} /></label>
       <label>Included tax (basis points)<input name="tax" type="number" min={0} max={10_000} defaultValue={plan.taxBasisPoints ?? ""} /></label>

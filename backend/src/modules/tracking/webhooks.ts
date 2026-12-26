@@ -58,7 +58,7 @@ export function createTrackingWebhooks(db: PrismaClient, runtime: CourierRuntime
         }, select: { id: true } });
         const shipment = match && await findShipment(tx, match.id, credential.tenantId);
         const access = shipment && await authorizeTracking(tx, runtime, shipment, "WEBHOOK");
-        if (!shipment || access?.credential.id !== credentialId ||
+        if (!shipment || access?.credential?.id !== credentialId ||
           (envelope.providerRef && envelope.providerRef !== shipment.providerRef)) throw unavailable();
         const binding = trackBinding(shipment);
         await ensureSync(tx, binding);

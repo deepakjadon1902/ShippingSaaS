@@ -115,6 +115,11 @@ test("onboarding enforces permission, revision, catalog and payment gates agains
   const { client: other } = await account("other");
   const tenantId = await create(owner, `Phase 5 Alpha ${tag}`);
   const otherTenant = await create(other, `Phase 5 Beta ${tag}`);
+  await db.tenantDocument.create({ data: {
+    tenantId, uploadedBy: businessOwner.id, category: "BUSINESS_REGISTRATION", originalFilename: "registration.pdf",
+    extension: "pdf", mimeType: "application/pdf", byteSize: 16, sha256: randomBytes(32).toString("hex"),
+    keyId: "test-fixture", ciphertext: Buffer.from("fixture-document"),
+  } });
   const ownPath = `/tenants/${tenantId}/onboarding`;
   const appPath = `/platform/applications/${tenantId}`;
   const data = {

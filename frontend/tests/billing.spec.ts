@@ -17,7 +17,7 @@ function fixture(action: "billing" | "cleanup", id: string) {
   return run(process.execPath, ["--import", "tsx", "tests/tenant-browser-fixture.ts", action, id], { cwd: backend, timeout: 45_000 });
 }
 
-type CheckoutResponse = { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string };
+type CheckoutResponse = { cashfree_order_id: string; cf_payment_id: string };
 
 async function signIn(page: Page, email: string) {
   await page.goto(`${origin}/login`);
@@ -34,31 +34,29 @@ async function selectBusiness(page: Page, id: string, tenant: string) {
   await expect(page).toHaveURL(`${origin}/businesses/${tenant}`);
   await page.goto(`${origin}/app/billing`);
   await expect(page.getByRole("heading", { name: "Current subscription" })).toBeVisible();
-  await expect(page.getByText("Razorpay Test Mode")).toBeVisible();
+  await expect(page.getByText("Cashfree Sandbox Mode")).toBeVisible();
 }
 
 async function interceptCheckout(page: Page) {
   // The local contract fixture replaces only the external browser script. The built app, Express and MariaDB are real.
-  await page.route("https://checkout.razorpay.com/v1/checkout.js", (route) => route.fulfill({ contentType: "application/javascript", body: `
-    window.Razorpay = class {
-      constructor(options) { this.options = options; }
-      on(_, handleFailed) { this.handleFailed = handleFailed; }
-      open() {
+  await page.route("https://sdk.cashfree.com/js/v3/cashfree.js", (route) => route.fulfill({ contentType: "application/javascript", body: `
+    window.Cashfree = () => ({
+      checkout: (options) => new Promise((resolve, reject) => {
         const dialog = document.createElement('aside');
         dialog.setAttribute('role', 'dialog');
         dialog.setAttribute('aria-label', 'Local checkout fixture');
-        dialog.dataset.order = this.options.order_id;
+        dialog.dataset.order = options.paymentSessionId;
         const close = document.createElement('button');
         close.textContent = 'Close fixture checkout';
-        close.onclick = () => { dialog.remove(); this.options.modal.ondismiss(); };
+        close.onclick = () => { dialog.remove(); reject(new Error('closed')); };
         const fail = document.createElement('button');
         fail.textContent = 'Report fixture failure';
-        fail.onclick = () => { this.handleFailed(); };
-        window.__deliverCheckoutResult = (result) => { dialog.remove(); this.options.handler(result); };
+        fail.onclick = () => { reject(new Error('failed')); };
+        window.__deliverCheckoutResult = (result) => { dialog.remove(); resolve(result); };
         dialog.append(close, fail);
         document.body.prepend(dialog);
-      }
-    };
+      })
+    });
   ` }));
 }
 
@@ -76,11 +74,11 @@ test("interrupted checkout resumes the same order and activates only on authorit
     const tenant = (await fixture("billing", id)).stdout.trim();
     await interceptCheckout(page);
     await selectBusiness(page, id, tenant);
-    await page.getByRole("button", { name: "Continue to Razorpay" }).click();
+    await page.getByRole("button", { name: "Continue to Cashfree" }).click();
     const dialog = page.getByRole("dialog", { name: "Local checkout fixture" });
     await expect(dialog).toBeVisible();
     const order = await dialog.getAttribute("data-order");
-    expect(order).toMatch(/^order_/);
+    expect(order).toMatch(/^bm_/);
     if (!order) throw new Error("Fixture checkout did not provide an order.");
     await dialog.getByRole("button", { name: "Close fixture checkout" }).click();
     await expect(page.getByText(/Checkout closed/)).toBeVisible();
@@ -121,7 +119,7 @@ test("failed checkout shows verified failure and leaves the business pending", a
     const tenant = (await fixture("billing", id)).stdout.trim();
     await interceptCheckout(page);
     await selectBusiness(page, id, tenant);
-    await page.getByRole("button", { name: "Continue to Razorpay" }).click();
+    await page.getByRole("button", { name: "Continue to Cashfree" }).click();
     const dialog = page.getByRole("dialog", { name: "Local checkout fixture" });
     await expect(dialog).toBeVisible();
     const order = await dialog.getAttribute("data-order");
