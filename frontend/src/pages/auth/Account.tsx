@@ -79,7 +79,9 @@ export function Account() {
     {profile.isPending && <Notice>Checking your session…</Notice>}
     {profile.error && <div className="space-y-4">
       <Notice error>{errorMessage(profile.error)}</Notice>
-      <Button type="button" variant="outline" onClick={() => { void profile.refetch(); }}>Try again</Button>
+      <Button type="button" variant="outline"
+        className="border-[#b9cbc7] bg-white text-[#102632] hover:border-[#087d71] hover:bg-[#effbf8] hover:text-[#102632]"
+        onClick={() => { void profile.refetch(); }}>Try again</Button>
     </div>}
     {profile.data && <div className="space-y-5">
       {search.get("error") === "google_failed" && <Notice error>Google could not be connected. You can try again.</Notice>}
@@ -99,7 +101,9 @@ export function Account() {
       {profile.data.emailVerified && profile.data.passwordConfigured && !profile.data.googleLinked && <ConnectGoogle />}
       {profile.data && <ChangePassword passwordConfigured={profile.data.passwordConfigured} />}
       {logout.error && <Notice error>{errorMessage(logout.error)}</Notice>}
-      <Button type="button" variant="outline" disabled={logout.isPending} onClick={() => logout.mutate()}>
+      <Button type="button" variant="outline" disabled={logout.isPending}
+        className="border-[#b9cbc7] bg-white text-[#102632] hover:border-[#087d71] hover:bg-[#effbf8] hover:text-[#102632]"
+        onClick={() => logout.mutate()}>
         {logout.isPending ? "Signing out" : "Sign out"}
       </Button>
     </div>}
