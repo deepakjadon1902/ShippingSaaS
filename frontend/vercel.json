@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    { "source": "/account", "destination": "/spa.html" },
+    { "source": "/onboarding/:path*", "destination": "/spa.html" },
+    { "source": "/businesses/:path*", "destination": "/spa.html" },
+    { "source": "/accept-invitation", "destination": "/spa.html" },
+    { "source": "/app/:path*", "destination": "/spa.html" },
+    { "source": "/admin/:path*", "destination": "/spa.html" },
+    { "source": "/login", "destination": "/spa.html" },
+    { "source": "/register", "destination": "/spa.html" },
+    { "source": "/verify-email", "destination": "/spa.html" },
+    { "source": "/forgot-password", "destination": "/spa.html" },
+    { "source": "/reset-password", "destination": "/spa.html" },
+    { "source": "/status", "destination": "/spa.html" }
+  ]
+}
